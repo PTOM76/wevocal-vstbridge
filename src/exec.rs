@@ -143,6 +143,39 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction) -> R<bool> {
                 cpu.write_op(mem, i, 0, r & mask(size))?;
             }
         }
+        // cmpxchg8b [m]: edx:eax と 8 バイトを比べ、等しければ ecx:ebx を書いて zf=1、違えば edx:eax に読み込んで zf=0
+        M::Cmpxchg8b => {
+            let a = cpu.addr(i)?;
+            let v = mem.read_n(a, 8)?;
+            let want = (cpu.regs[2] & 0xffff_ffff) << 32 | (cpu.regs[0] & 0xffff_ffff);
+            if v == want {
+                mem.write_n(a, 8, (cpu.regs[1] & 0xffff_ffff) << 32 | (cpu.regs[3] & 0xffff_ffff))?;
+                cpu.flags.zf = true;
+            } else {
+                cpu.regs[0] = v & 0xffff_ffff;
+                cpu.regs[2] = v >> 32;
+                cpu.flags.zf = false;
+            }
+        }
+        // 2 つをつなげたシフト。shld は dst を左へずらし、空いた所に src の上位を入れる。shrd は右へずらし、src の下位を入れる。数は 3 番目（即値か cl）
+        M::Shld | M::Shrd => {
+            let size = dst_size(i);
+            let bits = size as u64 * 8;
+            let (a, _) = cpu.read_op(mem, i, 0)?;
+            let (b, _) = cpu.read_op(mem, i, 1)?;
+            let c = cpu.read_op(mem, i, 2)?.0 & if size == 8 { 63 } else { 31 };
+            if c != 0 && c < bits {
+                let (a, b) = (a & mask(size), b & mask(size));
+                let (r, cf) = if m == M::Shld {
+                    ((a << c) | (b >> (bits - c)), (a >> (bits - c)) & 1 == 1)
+                } else {
+                    ((a >> c) | (b << (bits - c)), (a >> (c - 1)) & 1 == 1)
+                };
+                cpu.flags.cf = cf;
+                cpu.set_szp(r, size);
+                cpu.write_op(mem, i, 0, r & mask(size))?;
+            }
+        }
         // 回転（rol、ror）。キャリーは最後に回り込んだビット
         M::Rol | M::Ror => {
             let size = dst_size(i);
@@ -303,9 +336,40 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction) -> R<bool> {
             let v = cpu.pop(mem)?;
             cpu.write_op(mem, i, 0, v)?;
         }
+        // フラグを積む、戻す（cf=0、pf=2、zf=6、sf=7、df=10、of=11。bit1 は常に 1、割り込みの許可 bit9 も 1 にしておく）
+        M::Pushfd | M::Pushfq | M::Pushf => {
+            let f = &cpu.flags;
+            let v = 0x202 | f.cf as u64 | (f.pf as u64) << 2 | (f.zf as u64) << 6 | (f.sf as u64) << 7 | (f.df as u64) << 10 | (f.of as u64) << 11;
+            cpu.push(mem, v)?;
+        }
+        M::Popfd | M::Popfq | M::Popf => {
+            let v = cpu.pop(mem)?;
+            let f = &mut cpu.flags;
+            f.cf = v & 1 != 0;
+            f.pf = v & 4 != 0;
+            f.zf = v & 0x40 != 0;
+            f.sf = v & 0x80 != 0;
+            f.df = v & 0x400 != 0;
+            f.of = v & 0x800 != 0;
+        }
         // 文字列のコピー（movs）と書き込み（stos）。rep が付けば rcx 回繰り返す。方向フラグ（df）は 0 として扱う（前へ進む）
-        // df は常に 0 として扱うので、cld は何もしない
-        M::Cld => {}
+        // xlat: al = [ebx + al]（表を引く）
+        M::Xlatb => {
+            let a = cpu.regs[3].wrapping_add(cpu.regs[0] & 0xff) & if cpu.width == 4 { 0xffff_ffff } else { u64::MAX };
+            let v = mem.read_n(a, 1)?;
+            cpu.regs[0] = (cpu.regs[0] & !0xff) | v;
+        }
+        // rdtsc: 時間のカウンター（edx:eax）。実行した命令の数を使う（増え続ければよい）
+        M::Rdtsc => {
+            let t = cpu.steps.wrapping_mul(4);
+            cpu.regs[0] = t & 0xffff_ffff;
+            cpu.regs[2] = t >> 32 & 0xffff_ffff;
+        }
+        M::Cld => cpu.flags.df = false,
+        M::Clc => cpu.flags.cf = false,
+        M::Stc => cpu.flags.cf = true,
+        M::Cmc => cpu.flags.cf = !cpu.flags.cf,
+        M::Std => cpu.flags.df = true,
         M::Movsb | M::Movsw | M::Movsq => string_movs_stos(cpu, mem, i, true)?,
         // movs dword（文字列）だけは SSE の movsd と名前が重なるので Code で見分ける
         M::Movsd if i.code() == Code::Movsd_m32_m32 => string_movs_stos(cpu, mem, i, true)?,
@@ -320,7 +384,7 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction) -> R<bool> {
             for _ in 0..count {
                 let v = mem.read_n(cpu.regs[6], size)?;
                 cpu.set_reg(if size == 1 { iced_x86::Register::AL } else if size == 2 { iced_x86::Register::AX } else if size == 4 { iced_x86::Register::EAX } else { iced_x86::Register::RAX }, v)?;
-                cpu.regs[6] = cpu.regs[6].wrapping_add(size as u64);
+                cpu.regs[6] = cpu.regs[6].wrapping_add(step(cpu, size));
             }
             if i.has_rep_prefix() { cpu.regs[1] = 0; }
         }
@@ -329,7 +393,12 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction) -> R<bool> {
     Ok(true)
 }
 
-/// movs（コピー）と stos（書き込み）。rep が付けば rcx 回。方向フラグは 0（前へ進む）として扱う
+/// 文字列の命令で rsi、rdi を進める量（方向フラグが 1 なら負）
+fn step(cpu: &Cpu, size: usize) -> u64 {
+    if cpu.flags.df { (size as u64).wrapping_neg() } else { size as u64 }
+}
+
+/// movs（コピー）と stos（書き込み）。rep が付けば rcx 回。方向フラグ（df）が 1 なら後ろへ進む
 fn string_movs_stos(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction, movs: bool) -> R<()> {
     let m = i.mnemonic();
     let size = match m {
@@ -343,9 +412,9 @@ fn string_movs_stos(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction, movs: bool
         let v = if movs { mem.read_n(cpu.regs[6], size)? } else { cpu.regs[0] & mask(size) };
         mem.write_n(cpu.regs[7], size, v)?; // rdi
         if movs {
-            cpu.regs[6] = cpu.regs[6].wrapping_add(size as u64); // rsi
+            cpu.regs[6] = cpu.regs[6].wrapping_add(step(cpu, size)); // rsi
         }
-        cpu.regs[7] = cpu.regs[7].wrapping_add(size as u64);
+        cpu.regs[7] = cpu.regs[7].wrapping_add(step(cpu, size));
     }
     if i.has_rep_prefix() {
         cpu.regs[1] = 0;
@@ -353,7 +422,7 @@ fn string_movs_stos(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction, movs: bool
     Ok(())
 }
 
-/// scas（al/ax/eax と [edi] を比べる）。repe は等しい間、repne は等しくなるまで、ecx 回まで繰り返す。方向フラグは 0（前へ進む）
+/// scas（al/ax/eax と [edi] を比べる）。repe は等しい間、repne は等しくなるまで、ecx 回まで繰り返す。方向フラグ（df）が 1 なら後ろへ進む
 fn string_scas(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction) -> R<()> {
     let size = match i.mnemonic() {
         M::Scasb => 1,
@@ -369,7 +438,7 @@ fn string_scas(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction) -> R<()> {
     while count > 0 {
         let v = mem.read_n(cpu.regs[7], size)?;
         add_sub(cpu, acc, v, size, true, 0); // cmp と同じにフラグを決める
-        cpu.regs[7] = cpu.regs[7].wrapping_add(size as u64);
+        cpu.regs[7] = cpu.regs[7].wrapping_add(step(cpu, size));
         count -= 1;
         if rep {
             cpu.regs[1] = count;
@@ -453,7 +522,7 @@ fn branch_target(cpu: &Cpu, mem: &Memory, i: &Instruction) -> R<u64> {
     }
 }
 
-/// cmps（[rsi] と [rdi] を比べる）。repe は等しい間、repne は違う間、rcx 回まで繰り返す。方向フラグは 0（前へ進む）
+/// cmps（[rsi] と [rdi] を比べる）。repe は等しい間、repne は違う間、rcx 回まで繰り返す。方向フラグ（df）が 1 なら後ろへ進む
 fn string_cmps(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction) -> R<()> {
     let size = match i.mnemonic() {
         M::Cmpsb => 1,
@@ -469,8 +538,8 @@ fn string_cmps(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction) -> R<()> {
         let a = mem.read_n(cpu.regs[6], size)?;
         let b = mem.read_n(cpu.regs[7], size)?;
         add_sub(cpu, a, b, size, true, 0);
-        cpu.regs[6] = cpu.regs[6].wrapping_add(size as u64);
-        cpu.regs[7] = cpu.regs[7].wrapping_add(size as u64);
+        cpu.regs[6] = cpu.regs[6].wrapping_add(step(cpu, size));
+        cpu.regs[7] = cpu.regs[7].wrapping_add(step(cpu, size));
         if !rep {
             return Ok(());
         }

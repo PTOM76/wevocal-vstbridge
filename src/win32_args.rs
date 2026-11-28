@@ -21,6 +21,7 @@ pub fn gui_arg_count(name: &str) -> Option<u64> {
         // USER32
         "DestroyWindow" | "DispatchMessageA" | "GetAsyncKeyState" | "GetCursorPos" | "GetDC" | "GetSysColorBrush" | "GetSystemMetrics" | "RegisterClassA" | "SetCursor" | "ShowCursor" | "GetParent" => 1,
         "GetDoubleClickTime" => 0,
+        "GetKeyboardType" => 1,
         "BeginPaint" | "EndPaint" | "GetWindowLongA" | "GetWindowRect" | "LoadBitmapA" | "LoadCursorA" | "ReleaseDC" | "SetCursorPos" | "UnregisterClassA" => 2,
         "FillRect" | "GetUpdateRect" | "SetWindowLongA" => 3,
         "DefWindowProcA" | "MapWindowPoints" | "SetTimer" => 4,

@@ -1,4 +1,4 @@
-//! 読み込んだ DLL のリソース（RT_BITMAP）を探して、ビットマップにする。LoadBitmapA が使う
+//! 読み込んだ DLL のリソースを探す。RT_BITMAP はビットマップにし（LoadBitmapA）、RT_STRING は文字列にする（LoadStringA、W）
 use crate::gdi::Bitmap;
 use crate::mem::{Memory, R};
 
@@ -46,21 +46,51 @@ fn find_entry(mem: &Memory, rsrc: u64, dir: u64, name: Option<&ResName>) -> R<Op
 
 /// base に読み込まれたイメージの RT_BITMAP（2）の name を探して、DIB（BITMAPINFOHEADER から）の中身を返す
 pub fn find_bitmap(mem: &Memory, base: u64, name: &ResName) -> R<Option<Vec<u8>>> {
+    find_resource(mem, base, 2, name)
+}
+
+/// base に読み込まれたイメージのリソース（種類 ty の name。言語は最初のもの）の中身
+pub fn find_resource(mem: &Memory, base: u64, ty: u32, name: &ResName) -> R<Option<Vec<u8>>> {
+    let Some(entry) = find_resource_entry(mem, base, &ResName::Id(ty), name)? else { return Ok(None) };
+    let (data_rva, size) = (u32_at(mem, entry)? as u64, u32_at(mem, entry + 4)? as usize);
+    let mut buf = vec![0u8; size];
+    mem.read(base + data_rva, &mut buf)?;
+    Ok(Some(buf))
+}
+
+/// リソースのデータの項目（IMAGE_RESOURCE_DATA_ENTRY: 中身の RVA、大きさ）の番地。FindResource のハンドルにする
+pub fn find_resource_entry(mem: &Memory, base: u64, ty: &ResName, name: &ResName) -> R<Option<u64>> {
     let pe = base + u32_at(mem, base + 0x3c)? as u64;
-    // 32 ビットの PE: オプションヘッダーは pe + 24、データディレクトリは +96。リソースは 3 番目（添字 2）
-    let rva = u32_at(mem, pe + 24 + 96 + 16)? as u64;
+    // オプションヘッダーは pe + 24。データディレクトリは 32 ビット（0x10b）なら +96、64 ビット（0x20b）なら +112。リソースは 3 番目（添字 2）
+    let dirs = if mem.read_n(pe + 24, 2)? == 0x20b { 112 } else { 96 };
+    let rva = u32_at(mem, pe + 24 + dirs + 16)? as u64;
     if rva == 0 {
         return Ok(None);
     }
     let rsrc = base + rva;
-    let Some((ty, true)) = find_entry(mem, rsrc, rsrc, Some(&ResName::Id(2)))? else { return Ok(None) };
+    let Some((ty, true)) = find_entry(mem, rsrc, rsrc, Some(ty))? else { return Ok(None) };
     let Some((nm, true)) = find_entry(mem, rsrc, ty, Some(name))? else { return Ok(None) };
     // 言語は最初のものを使う
     let Some((data, false)) = find_entry(mem, rsrc, nm, None)? else { return Ok(None) };
-    let (data_rva, size) = (u32_at(mem, data)? as u64, u32_at(mem, data + 4)? as usize);
-    let mut buf = vec![0u8; size];
-    mem.read(base + data_rva, &mut buf)?;
-    Ok(Some(buf))
+    Ok(Some(data))
+}
+
+/// 文字列のリソース（RT_STRING=6）の id の文字列。16 個ずつのかたまり（id / 16 + 1）に、長さ（UTF-16 の文字数）と文字が並ぶ
+pub fn load_string(mem: &Memory, base: u64, id: u32) -> R<Option<String>> {
+    let Some(block) = find_resource(mem, base, 6, &ResName::Id(id / 16 + 1))? else { return Ok(None) };
+    let mut at = 0;
+    for k in 0..16 {
+        if at + 2 > block.len() {
+            return Ok(None);
+        }
+        let len = u16::from_le_bytes([block[at], block[at + 1]]) as usize;
+        if k == id % 16 {
+            let chars: Vec<u16> = (0..len).filter_map(|j| block.get(at + 2 + j * 2..at + 4 + j * 2).map(|b| u16::from_le_bytes([b[0], b[1]]))).collect();
+            return Ok(if len == 0 { None } else { Some(String::from_utf16_lossy(&chars)) });
+        }
+        at += 2 + len * 2;
+    }
+    Ok(None)
 }
 
 /// DIB（BITMAPINFOHEADER、パレット、画素）を Bitmap にする。1、4、8、24、32 ビットに対応

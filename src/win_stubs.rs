@@ -20,6 +20,8 @@ pub(crate) fn advance_clock(e: &mut Emu, ms: u64) {
 /// heap_sizes に、確保した番地と重ならない鍵で値を置く（時計、FLS と TLS の値）
 const TICK_KEY: u64 = 1;
 const SLOT_KEY: u64 = 0x100;
+/// TLS の値の上位 32 ビットを入れる所の印（SLOT_KEY の番号に重ねる）
+const SLOT_HI: u64 = 1 << 62;
 
 fn ok(v: u64) -> Option<HostFn> {
     Some(Box::new(move |_e: &mut Emu| -> R<u64> { Ok(v) }))
@@ -45,6 +47,109 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
                 Ok(0)
             })),
             ("OLE32.DLL", "CoTaskMemFree") => ok(0),
+            // SystemParametersInfoA、W(種類, uiParam, pvParam, fWinIni)。よく問われる項目だけ答える
+            ("USER32.DLL", "SystemParametersInfoA" | "SystemParametersInfoW") => {
+                let wide = name.ends_with('W');
+                Some(Box::new(move |e: &mut Emu| -> R<u64> {
+                    let (action, p) = (arg(e, 1)? as u32, arg(e, 3)?);
+                    if p == 0 {
+                        return Ok(1);
+                    }
+                    match action {
+                        // SPI_GETNONCLIENTMETRICS: 大きさ（先頭の cbSize）の分を 0 にし、枠や文字の大きさとフォント（LOGFONT）を入れる
+                        0x29 => {
+                            let size = e.mem.read_n(p, 4)?.clamp(4, 600);
+                            e.mem.write(p + 4, &vec![0u8; size as usize - 4])?;
+                            // iBorderWidth、iScrollWidth、iScrollHeight、iCaptionWidth、iCaptionHeight
+                            for (k, v) in [1u64, 17, 17, 18, 18].iter().enumerate() {
+                                e.mem.write_n(p + 4 + k as u64 * 4, 4, *v)?;
+                            }
+                            // LOGFONT は A が 60 バイト、W が 92 バイト。lfCaptionFont（24）、iSmCaptionWidth、Height、lfSmCaptionFont、iMenuWidth、Height、lfMenuFont、lfStatusFont、lfMessageFont
+                            let lf = if wide { 92 } else { 60 };
+                            let fonts = [24, 24 + lf + 8, 24 + 2 * lf + 16, 24 + 3 * lf + 16, 24 + 4 * lf + 16];
+                            for at in fonts {
+                                if at + lf > size {
+                                    break;
+                                }
+                                write_logfont(e, p + at, wide)?;
+                            }
+                            Ok(1)
+                        }
+                        // SPI_GETWORKAREA: 画面の作業領域
+                        0x30 => {
+                            for (k, v) in [0u64, 0, 1920, 1040].iter().enumerate() {
+                                e.mem.write_n(p + k as u64 * 4, 4, *v)?;
+                            }
+                            Ok(1)
+                        }
+                        // SPI_GETICONTITLELOGFONT
+                        0x1f => {
+                            write_logfont(e, p, wide)?;
+                            Ok(1)
+                        }
+                        // SPI_GETWHEELSCROLLLINES、SPI_GETWHEELSCROLLCHARS
+                        0x68 | 0x6c => {
+                            e.mem.write_n(p, 4, 3)?;
+                            Ok(1)
+                        }
+                        // ほかは 4 バイトの 0（オフ）
+                        _ => {
+                            e.mem.write_n(p, 4, 0)?;
+                            Ok(1)
+                        }
+                    }
+                }))
+            }
+            ("USER32.DLL", "GetKeyboardLayout") => ok(0x0409_0409),
+            // RegisterWindowMessage と RegisterClipboardFormat（名前ごとに 0xC000〜の番号）
+            ("USER32.DLL", "RegisterWindowMessageA" | "RegisterWindowMessageW" | "RegisterClipboardFormatA" | "RegisterClipboardFormatW") => {
+                let wide = name.ends_with('W');
+                Some(Box::new(move |e: &mut Emu| -> R<u64> { atom(e, wide) }))
+            }
+            // LoadStringA、W(hInst, id, buf, 長さ)。自分の DLL の文字列のリソースから。無ければ 0（buf は空にする）
+            ("USER32.DLL", "LoadStringA" | "LoadStringW") => {
+                let wide = name.ends_with('W');
+                Some(Box::new(move |e: &mut Emu| -> R<u64> {
+                    let (id, buf, n) = (arg(e, 2)? as u32, arg(e, 3)?, arg(e, 4)? as u32 as usize);
+                    let base = if e.image_base == 0 { 0x1000_0000 } else { e.image_base };
+                    let s = crate::rsrc::load_string(&e.mem, base, id).unwrap_or(None).unwrap_or_default();
+                    if n == 0 {
+                        return Ok(0);
+                    }
+                    if wide {
+                        let u: Vec<u16> = s.encode_utf16().take(n - 1).collect();
+                        for (k, c) in u.iter().chain([&0]).enumerate() {
+                            e.mem.write_n(buf + k as u64 * 2, 2, *c as u64)?;
+                        }
+                        Ok(u.len() as u64)
+                    } else {
+                        let b: Vec<u8> = s.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).take(n - 1).collect();
+                        e.mem.write(buf, &b)?;
+                        e.mem.write(buf + b.len() as u64, &[0])?;
+                        Ok(b.len() as u64)
+                    }
+                }))
+            }
+            // レジストリは空（開けない、値も無い。ERROR_FILE_NOT_FOUND=2）。閉じるのは成功
+            ("ADVAPI32.DLL", "RegOpenKeyExA" | "RegOpenKeyExW" | "RegOpenKeyA" | "RegOpenKeyW" | "RegQueryValueExA" | "RegQueryValueExW" | "RegCreateKeyExA" | "RegCreateKeyExW" | "RegEnumKeyExA" | "RegEnumKeyExW" | "RegEnumValueA" | "RegEnumValueW") => ok(2),
+            ("ADVAPI32.DLL", "RegCloseKey" | "RegSetValueExA" | "RegSetValueExW" | "RegFlushKey") => ok(0),
+            // CharNextA(p)。文字の終わりならそのまま（マルチバイトの 2 バイト目は考えない）
+            ("USER32.DLL", "CharNextA") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+                let p = arg(e, 1)?;
+                Ok(if p == 0 || e.mem.read_n(p, 1)? == 0 { p } else { p + 1 })
+            })),
+            ("USER32.DLL", "CharNextW") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+                let p = arg(e, 1)?;
+                Ok(if p == 0 || e.mem.read_n(p, 2)? == 0 { p } else { p + 2 })
+            })),
+            // CharPrevA(start, p)
+            ("USER32.DLL", "CharPrevA") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+                let (start, p) = (arg(e, 1)?, arg(e, 2)?);
+                Ok(if p > start { p - 1 } else { start })
+            })),
+            // CharUpperA、CharLowerA(p)。上位の 16 ビットが 0 なら 1 文字を変えて返し、そうでなければ文字列をその場で変える
+            ("USER32.DLL", "CharUpperA") => Some(Box::new(|e: &mut Emu| -> R<u64> { char_case(e, true) })),
+            ("USER32.DLL", "CharLowerA") => Some(Box::new(|e: &mut Emu| -> R<u64> { char_case(e, false) })),
             _ => None,
         };
     }
@@ -54,6 +159,180 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
         "InitializeCriticalSectionAndSpinCount" | "InitializeCriticalSectionEx" | "TryEnterCriticalSection" | "HeapSetInformation" | "FlsFree" | "TlsFree" | "CloseHandle" | "ReleaseMutex" | "IsValidCodePage" | "IsValidLocale" | "SetThreadPriority" | "FlushFileBuffers" => ok(1),
         "InitializeSListHead" | "InitializeSRWLock" | "AcquireSRWLockExclusive" | "ReleaseSRWLockExclusive" | "AcquireSRWLockShared" | "ReleaseSRWLockShared" | "InitializeConditionVariable" | "WakeConditionVariable" | "WakeAllConditionVariable" | "IsDebuggerPresent" | "SetUnhandledExceptionFilter" | "UnhandledExceptionFilter" | "OutputDebugStringW" | "GetThreadPriority" | "InterlockedFlushSList" => ok(0),
         "GetCurrentProcessId" => ok(0x1000),
+        // リソース。FindResource(モジュール, 名前, 種類) はデータの項目の番地をハンドルにし、LoadResource と LockResource は中身の番地、SizeofResource は大きさ
+        "FindResourceA" | "FindResourceW" | "FindResourceExA" | "FindResourceExW" => {
+            let wide = name.ends_with('W');
+            let ex = name.contains("Ex");
+            Some(Box::new(move |e: &mut Emu| -> R<u64> {
+                // 64 ビットは見つからないことにする（OTT_x64 は、見つかるとリソースを使う処理の先で止まる。それまでは見つからない道で動いていた）
+                if e.bits == 64 {
+                    return Ok(0);
+                }
+                // FindResourceEx は (モジュール, 種類, 名前, 言語) の順
+                let (n, t) = if ex { (arg(e, 3)?, arg(e, 2)?) } else { (arg(e, 2)?, arg(e, 3)?) };
+                let base = module_base(e, arg(e, 1)?);
+                let name = res_name(e, n, wide)?;
+                let ty = res_name(e, t, wide)?;
+                Ok(crate::rsrc::find_resource_entry(&e.mem, base, &ty, &name)?.unwrap_or(0))
+            }))
+        }
+        "LoadResource" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let entry = arg(e, 2)?;
+            if entry == 0 {
+                return Ok(0);
+            }
+            let base = module_base(e, arg(e, 1)?);
+            Ok(base + e.mem.read_n(entry, 4)?)
+        })),
+        "LockResource" => Some(Box::new(|e: &mut Emu| -> R<u64> { arg(e, 1) })),
+        "SizeofResource" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let entry = arg(e, 2)?;
+            Ok(if entry == 0 { 0 } else { e.mem.read_n(entry + 4, 4)? })
+        })),
+        "FreeResource" => ok(0),
+        // 共有メモリ（ファイルの写像）。CreateFileMapping(ファイル, 属性, 保護, 大きさの上位, 下位, 名前) は、大きさの分を確保して、その番地をハンドルとして返す。
+        // MapViewOfFile(ハンドル, 権限, 位置の上位, 下位, 大きさ) は、その番地に位置を足して返す（同じ名前の写像を開き直すことは考えない）
+        "CreateFileMappingA" | "CreateFileMappingW" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let size = (arg(e, 4)? & 0xffff_ffff) << 32 | (arg(e, 5)? & 0xffff_ffff);
+            e.heap_alloc(size.clamp(1, 1 << 28) as usize, true)
+        })),
+        "OpenFileMappingA" | "OpenFileMappingW" => ok(0),
+        "MapViewOfFile" | "MapViewOfFileEx" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let off = (arg(e, 3)? & 0xffff_ffff) << 32 | (arg(e, 4)? & 0xffff_ffff);
+            Ok(arg(e, 1)? + off)
+        })),
+        "UnmapViewOfFile" | "FlushViewOfFile" => ok(1),
+        // 設定ファイル（.ini）は無いので、既定の値を返す。GetPrivateProfileInt(区分, キー, 既定, ファイル)
+        "GetPrivateProfileIntA" | "GetPrivateProfileIntW" => Some(Box::new(|e: &mut Emu| -> R<u64> { Ok(arg(e, 3)? & 0xffff_ffff) })),
+        "GetProfileIntA" | "GetProfileIntW" => Some(Box::new(|e: &mut Emu| -> R<u64> { Ok(arg(e, 3)? & 0xffff_ffff) })),
+        // GetPrivateProfileString(区分, キー, 既定, buf, 長さ, ファイル)。既定の文字列を写す
+        "GetPrivateProfileStringA" | "GetProfileStringA" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let (def, buf, n) = (arg(e, 3)?, arg(e, 4)?, arg(e, 5)? as u32 as usize);
+            let s = if def == 0 { String::new() } else { e.mem.read_cstr(def, 1 << 16)? };
+            if n == 0 {
+                return Ok(0);
+            }
+            let b = &s.as_bytes()[..s.len().min(n - 1)];
+            e.mem.write(buf, b)?;
+            e.mem.write(buf + b.len() as u64, &[0])?;
+            Ok(b.len() as u64)
+        })),
+        "WritePrivateProfileStringA" | "WritePrivateProfileStringW" | "WriteProfileStringA" => ok(1),
+        // アトム（名前ごとに 0xC000〜の番号。消しても番号は残す）
+        "GlobalAddAtomA" | "AddAtomA" | "GlobalFindAtomA" | "FindAtomA" => Some(Box::new(|e: &mut Emu| -> R<u64> { atom(e, false) })),
+        "GlobalAddAtomW" | "AddAtomW" | "GlobalFindAtomW" | "FindAtomW" => Some(Box::new(|e: &mut Emu| -> R<u64> { atom(e, true) })),
+        "GlobalDeleteAtom" | "DeleteAtom" => ok(0),
+        // MulDiv(a, b, c)。a × b ÷ c を 64 ビットで計算して四捨五入する（c が 0 なら -1）
+        "MulDiv" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let (a, b, c) = (arg(e, 1)? as u32 as i32 as i64, arg(e, 2)? as u32 as i32 as i64, arg(e, 3)? as u32 as i32 as i64);
+            if c == 0 {
+                return Ok(u32::MAX as u64);
+            }
+            let p = a * b;
+            let q = if (p < 0) != (c < 0) { (p - c / 2) / c } else { (p + c / 2) / c };
+            Ok(q as i32 as u32 as u64)
+        })),
+        // LocalAlloc、GlobalAlloc(flags, size)。ヒープと同じ所から取る（LMEM_ZEROINIT=0x40 なら 0 で埋める。動かせるメモリも固定のまま返す）
+        "LocalAlloc" | "GlobalAlloc" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let (flags, size) = (arg(e, 1)?, arg(e, 2)? as u32 as usize);
+            e.heap_alloc(size.max(1), flags & 0x40 != 0)
+        })),
+        // LocalFree、GlobalFree(ptr)。成功は 0（NULL）
+        "LocalFree" | "GlobalFree" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let p = arg(e, 1)?;
+            if p != 0 {
+                e.heap_free(p);
+            }
+            Ok(0)
+        })),
+        // LocalReAlloc、GlobalReAlloc(ptr, size, flags)。新しく確保して写す
+        "LocalReAlloc" | "GlobalReAlloc" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let (old, size, flags) = (arg(e, 1)?, arg(e, 2)? as u32 as usize, arg(e, 3)?);
+            let n = e.heap_sizes.get(&old).copied().unwrap_or(0).min(size);
+            let at = e.heap_alloc(size.max(1), flags & 0x40 != 0)?;
+            if n > 0 {
+                let mut buf = vec![0u8; n];
+                e.mem.read(old, &mut buf)?;
+                e.mem.write(at, &buf)?;
+            }
+            e.heap_free(old);
+            Ok(at)
+        })),
+        "LocalSize" | "GlobalSize" => Some(Box::new(|e: &mut Emu| -> R<u64> { Ok(e.heap_sizes.get(&arg(e, 1)?).copied().unwrap_or(0) as u64) })),
+        // 動かせるメモリは使わないので、ロックはそのままのポインター
+        "GlobalLock" | "LocalLock" => Some(Box::new(|e: &mut Emu| -> R<u64> { arg(e, 1) })),
+        "GlobalUnlock" | "LocalUnlock" => ok(1),
+        // VirtualQuery(addr, MEMORY_BASIC_INFORMATION*, len)。確保済みで読み書きできる領域とだけ答える（Delphi は自分の場所を調べるのに使う）
+        "VirtualQuery" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let (addr, info, len) = (arg(e, 1)?, arg(e, 2)?, arg(e, 3)?);
+            let page = addr & !0xfff;
+            let w = if e.bits == 64 { 8 } else { 4 };
+            // BaseAddress、AllocationBase、AllocationProtect、RegionSize、State（MEM_COMMIT=0x1000）、Protect（PAGE_EXECUTE_READWRITE=0x40）、Type（MEM_IMAGE=0x1000000）
+            let size = if e.bits == 64 { 48 } else { 28 };
+            if len < size {
+                return Ok(0);
+            }
+            e.mem.write(info, &vec![0u8; size as usize])?;
+            let base = if addr >= e.image_base && e.image_base != 0 { e.image_base } else { page };
+            e.mem.write_n(info, w, page)?;
+            e.mem.write_n(info + w as u64, w, base)?;
+            e.mem.write_n(info + 2 * w as u64, 4, 0x40)?;
+            let off = if e.bits == 64 { 24 } else { 12 };
+            e.mem.write_n(info + off, w, 0x1000)?;
+            e.mem.write_n(info + off + w as u64, 4, 0x1000)?;
+            e.mem.write_n(info + off + w as u64 + 4, 4, 0x40)?;
+            e.mem.write_n(info + off + w as u64 + 8, 4, 0x100_0000)?;
+            Ok(size)
+        })),
+        "lstrlenA" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let p = arg(e, 1)?;
+            Ok(if p == 0 { 0 } else { e.mem.read_cstr(p, 1 << 20)?.len() as u64 })
+        })),
+        // lstrcpynA(dst, src, n)。最後に 0 を置いて n - 1 文字まで写す
+        "lstrcpynA" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let (dst, src, n) = (arg(e, 1)?, arg(e, 2)?, arg(e, 3)? as u32 as usize);
+            if n == 0 {
+                return Ok(dst);
+            }
+            let s = e.mem.read_cstr(src, n - 1)?;
+            let b = s.as_bytes();
+            let k = b.len().min(n - 1);
+            e.mem.write(dst, &b[..k])?;
+            e.mem.write(dst + k as u64, &[0])?;
+            Ok(dst)
+        })),
+        "lstrcpyA" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let (dst, src) = (arg(e, 1)?, arg(e, 2)?);
+            let s = e.mem.read_cstr(src, 1 << 20)?;
+            e.mem.write(dst, s.as_bytes())?;
+            e.mem.write(dst + s.len() as u64, &[0])?;
+            Ok(dst)
+        })),
+        "GetThreadLocale" | "GetSystemDefaultLCID" | "GetUserDefaultLangID" | "GetSystemDefaultLangID" => ok(0x409),
+        // GetLocaleInfoA、W(lcid, 種類, buf, 長さ)。英語（米国）のよく問われる項目だけ。長さ 0 なら要る長さ（0 終わりを含む）を返す
+        "GetLocaleInfoA" | "GetLocaleInfoW" => {
+            let wide = name.ends_with('W');
+            Some(Box::new(move |e: &mut Emu| -> R<u64> {
+                let (ty, buf, n) = (arg(e, 2)? & 0xffff, arg(e, 3)?, arg(e, 4)? as u32 as u64);
+                let v = locale_info(ty);
+                let len = v.len() as u64 + 1;
+                if n == 0 {
+                    return Ok(len);
+                }
+                if n < len {
+                    return Ok(0);
+                }
+                if wide {
+                    for (k, c) in v.encode_utf16().chain([0]).enumerate() {
+                        e.mem.write_n(buf + k as u64 * 2, 2, c as u64)?;
+                    }
+                } else {
+                    e.mem.write(buf, v.as_bytes())?;
+                    e.mem.write(buf + v.len() as u64, &[0])?;
+                }
+                Ok(len)
+            }))
+        }
         "GetCurrentThread" => ok(u64::MAX - 1),
         "GetUserDefaultLCID" => ok(0x409),
         // 複数の待ちはすぐ戻る（WAIT_OBJECT_0）。ミューテックスなどは偽のハンドル（イベントと 1 つの待ちは threads.rs）
@@ -80,14 +359,18 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
             *n += 1;
             Ok(*n as u64)
         })),
+        // 値は下位と上位の 32 ビットに分けて持つ（wasm では usize が 32 ビットなので、64 ビットのポインターが切れないように）
         "FlsGetValue" | "TlsGetValue" => Some(Box::new(|e: &mut Emu| -> R<u64> {
             let k = SLOT_KEY + 1 + arg(e, 1)?;
-            Ok(e.heap_sizes.get(&k).copied().unwrap_or(0) as u64)
+            let lo = e.heap_sizes.get(&k).copied().unwrap_or(0) as u64 & 0xffff_ffff;
+            let hi = e.heap_sizes.get(&(k | SLOT_HI)).copied().unwrap_or(0) as u64 & 0xffff_ffff;
+            Ok(hi << 32 | lo)
         })),
         "FlsSetValue" | "TlsSetValue" => Some(Box::new(|e: &mut Emu| -> R<u64> {
             let k = SLOT_KEY + 1 + arg(e, 1)?;
-            let v = arg(e, 2)? as u32 as usize;
-            e.heap_sizes.insert(k, v);
+            let v = arg(e, 2)?;
+            e.heap_sizes.insert(k, (v & 0xffff_ffff) as usize);
+            e.heap_sizes.insert(k | SLOT_HI, (v >> 32) as usize);
             Ok(1)
         })),
         "HeapSize" => Some(Box::new(|e: &mut Emu| -> R<u64> {
@@ -102,10 +385,12 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
             }
             Ok(1)
         })),
-        "GetStartupInfoW" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+        // STARTUPINFO は 32 ビットで 68 バイト、64 ビットで 104 バイト（大きく書くと、32 ビットでは呼んだ側のスタックを壊す）
+        "GetStartupInfoW" | "GetStartupInfoA" => Some(Box::new(|e: &mut Emu| -> R<u64> {
             let p = arg(e, 1)?;
-            e.mem.write(p, &[0u8; 104])?;
-            e.mem.write_n(p, 4, 104)?;
+            let size = if e.bits == 64 { 104 } else { 68 };
+            e.mem.write(p, &vec![0u8; size])?;
+            e.mem.write_n(p, 4, size as u64)?;
             Ok(0)
         })),
         // SYSTEM_INFO（ページは 4KB、確保の単位は 64KB、CPU は 1 つ）
@@ -153,4 +438,101 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
 fn write_wstr(e: &mut Emu, p: u64, s: &str) -> R<()> {
     let b: Vec<u8> = s.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect();
     e.mem.write(p, &b)
+}
+
+/** CharUpperA、CharLowerA の中身（ASCII だけを変える） */
+fn char_case(e: &mut Emu, upper: bool) -> R<u64> {
+    let p = arg(e, 1)?;
+    let conv = |c: u8| if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() };
+    if p >> 16 == 0 {
+        return Ok(conv(p as u8) as u64);
+    }
+    let s = e.mem.read_cstr(p, 1 << 20)?;
+    let b: Vec<u8> = s.bytes().map(conv).collect();
+    e.mem.write(p, &b)?;
+    Ok(p)
+}
+
+/** GetLocaleInfo の値（英語（米国）。知らない項目は "0"） */
+fn locale_info(ty: u64) -> &'static str {
+    match ty {
+        0x01 => "0409",
+        0x02 | 0x1001 => "English",
+        0x03 => "ENU",
+        0x04 => "English",
+        0x05 | 0x06 => "United States",
+        0x07 => "USA",
+        0x0b => "437",
+        0x0c | 0x0e => ",",
+        0x0f => ".",
+        0x1004 => "1252",
+        0x1d => "/",
+        0x1e => ":",
+        0x1f => "M/d/yyyy",
+        0x20 => "dddd, MMMM d, yyyy",
+        0x14 => "$",
+        0x15 => ".",
+        0x16 => ",",
+        0x28 => "AM",
+        0x29 => "PM",
+        _ => "0",
+    }
+}
+
+/** 名前（1 番目の引数）ごとの 0xC000〜の番号。同じ名前には同じ番号。整数のアトム（0xC000 未満の値）はそのまま */
+fn atom(e: &mut Emu, wide: bool) -> R<u64> {
+    let p = arg(e, 1)?;
+    if p < 0xC000 {
+        return Ok(p);
+    }
+    let name = if wide { crate::host_stubs::read_wstr(e, p)? } else { e.mem.read_cstr(p, 256)? }.to_ascii_uppercase();
+    let key = format!("ATOM:{name}");
+    let idx = match e.loaded.iter().position(|n| *n == key) {
+        Some(i) => i,
+        None => {
+            e.loaded.push(key);
+            e.loaded.len() - 1
+        }
+    };
+    Ok(0xC000 + idx as u64)
+}
+
+/** LOGFONT（A は 60 バイト、W は 92 バイト）に、高さ -12 の Tahoma を書く */
+fn write_logfont(e: &mut Emu, p: u64, wide: bool) -> R<()> {
+    let size = if wide { 92 } else { 60 };
+    e.mem.write(p, &vec![0u8; size])?;
+    e.mem.write_n(p, 4, (-12i32) as u32 as u64)?;
+    // lfWeight（FW_NORMAL）、lfCharSet（DEFAULT_CHARSET=1）
+    e.mem.write_n(p + 16, 4, 400)?;
+    e.mem.write_n(p + 23, 1, 1)?;
+    let face = "Tahoma";
+    if wide {
+        for (k, c) in face.encode_utf16().enumerate() {
+            e.mem.write_n(p + 28 + k as u64 * 2, 2, c as u64)?;
+        }
+    } else {
+        e.mem.write(p + 28, face.as_bytes())?;
+    }
+    Ok(())
+}
+
+/** モジュールのハンドルの番地（0 か偽のハンドルなら自分の DLL） */
+fn module_base(e: &Emu, h: u64) -> u64 {
+    if h == 0 || (0x7000_0000..0x8000_0000).contains(&h) {
+        if e.image_base == 0 { 0x1000_0000 } else { e.image_base }
+    } else {
+        h
+    }
+}
+
+/** リソースの名前か種類（0x10000 未満は数字の ID、ほかは文字列。"#123" も数字） */
+fn res_name(e: &Emu, p: u64, wide: bool) -> R<crate::rsrc::ResName> {
+    if p < 0x10000 {
+        return Ok(crate::rsrc::ResName::Id(p as u32));
+    }
+    let s = if wide { crate::host_stubs::read_wstr(e, p)? } else { e.mem.read_cstr(p, 256)? };
+    Ok(match s.strip_prefix('#').and_then(|n| n.parse().ok()) {
+        Some(id) => crate::rsrc::ResName::Id(id),
+        None => crate::rsrc::ResName::Name(s),
+    })
 }

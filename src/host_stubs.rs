@@ -35,7 +35,63 @@ pub fn arg_count(name: &str) -> u64 {
         "LCMapStringA" | "LCMapStringW" | "MultiByteToWideChar" => 6,
         "WideCharToMultiByte" => 8,
         // KERNEL32 の足りないもの
-        "GlobalFree" | "GlobalLock" | "GlobalUnlock" | "GlobalSize" | "FreeLibrary" | "TlsFree" | "SetUnhandledExceptionFilter" => 1,
+        "GlobalFree" | "GlobalLock" | "GlobalUnlock" | "GlobalSize" | "FreeLibrary" | "TlsFree" | "SetUnhandledExceptionFilter" | "LocalFree" | "LocalSize" | "LocalLock" | "LocalUnlock" => 1,
+        "LocalAlloc" | "GlobalAlloc" | "lstrcpyA" => 2,
+        "CharNextA" | "CharNextW" | "CharUpperA" | "CharLowerA" | "RegCloseKey" | "RegFlushKey" => 1,
+        "CharPrevA" => 2,
+        "GetLocaleInfoA" | "GetLocaleInfoW" => 4,
+        "LoadLibraryW" => 1,
+        "LoadLibraryExA" | "LoadLibraryExW" => 3,
+        "LoadStringA" | "LoadStringW" => 4,
+        "MulDiv" => 3,
+        "SystemParametersInfoA" | "SystemParametersInfoW" => 4,
+        "GetKeyboardLayout" => 1,
+        "LCMapStringEx" => 9,
+        "CompareStringEx" => 9,
+        "FindResourceExA" | "FindResourceExW" => 4,
+        "CreateFileMappingW" => 6,
+        "OpenFileMappingA" | "OpenFileMappingW" => 3,
+        "MapViewOfFileEx" => 6,
+        "UnmapViewOfFile" => 1,
+        "FlushViewOfFile" => 2,
+        "GetPrivateProfileIntW" => 4,
+        "GetProfileIntA" | "GetProfileIntW" => 3,
+        "GetPrivateProfileStringA" => 6,
+        "GetProfileStringA" => 5,
+        "WritePrivateProfileStringW" => 4,
+        "WriteProfileStringA" => 3,
+        // 未対応（0 を返す）でも、32 ビットでは引数を取り除かないとスタックがずれるので、数だけ持つ（Win32 の定義どおり。GDI+、ネットワークなどは除く）
+        "BringWindowToTop" | "CancelIo" | "ChooseColorA" | "ClosePrinter" | "CoCreateGuid" | "CoInitialize" | "CoTaskMemAlloc" | "CreateHalftonePalette" | "CreateIconIndirect" | "DeleteEnhMetaFile" | "DeleteFileW" | "DestroyCursor" | "DestroyIcon" | "DestroyMenu" | "DrawMenuBar" | "ExitThread" | "FreeResource" | "GetClipboardData" | "GetDriveTypeW" | "GetKeyState" | "GetKeyboardLayoutNameA" | "GetKeyboardState" | "GetLastActivePopup" | "GetLocalTime" | "GetMenu" | "GetMenuItemCount" | "GetNumaHighestNodeNumber" | "GetOpenFileNameA" | "GetOpenFileNameW" | "GetSaveFileNameA" | "GetSaveFileNameW" | "GetSysColor" | "GetTimeZoneInformation" | "GetTopWindow" | "GetVersionExW" | "GetWindowDC" | "GetWindowTextLengthW" | "GlobalHandle" | "InitCommonControlsEx" | "InterlockedPopEntrySList" | "IsClipboardFormatAvailable" | "IsIconic" | "IsRectEmpty" | "IsWindowEnabled" | "IsWindowUnicode" | "IsZoomed" | "LockResource" | "MessageBeep" | "OpenClipboard" | "PostQuitMessage" | "QueryDepthSList" | "RemoveDirectoryW" | "SaveDC" | "SetActiveWindow" | "SetEndOfFile" | "SetForegroundWindow" | "SetThreadLocale" | "ShowCaret" | "SysFreeString" | "UnrealizeObject" | "UnregisterWait" | "VariantClear" | "VariantInit" | "_TrackMouseEvent" | "timeBeginPeriod" | "timeKillEvent" | "SHGetMalloc" | "SHBrowseForFolderW" | "DisconnectNamedPipe" | "ReleaseStgMedium" | "PathStripToRootW" | "ImmGetContext" | "freeaddrinfo" => 1,
+        "ActivateKeyboardLayout" | "CharLowerBuffA" | "CharToOemA" | "ClientToScreen" | "CreateDirectoryW" | "EnableWindow" | "EndDialog" | "EnumSystemLocalesW" | "EnumWindows" | "EqualRect" | "FindNextFileA" | "FindWindowA" | "FindWindowW" | "FreeLibraryAndExitThread" | "GetAncestor" | "GetBrushOrgEx" | "GetClassLongA" | "GetClipBox" | "GetClipRgn" | "GetConsoleMode" | "GetCurrentPositionEx" | "GetDCOrgEx" | "GetErrorInfo" | "GetFileSizeEx" | "GetFileVersionInfoSizeA" | "GetHGlobalFromStream" | "GetIconInfo" | "GetKeyboardLayoutList" | "GetLogicalDriveStringsW" | "GetLogicalProcessorInformation" | "GetMenuItemID" | "GetPropA" | "GetScrollPos" | "GetSubMenu" | "GetSystemDirectoryW" | "GetSystemMenu" | "GetTempPathW" | "GetUserNameW" | "GetWindow" | "GetWindowOrgEx" | "GetWindowPlacement" | "InterlockedExchange" | "InterlockedPushEntrySList" | "IsChild" | "IsDialogMessageA" | "IsDialogMessageW" | "LoadKeyboardLayoutA" | "LoadResource" | "MapVirtualKeyA" | "MapVirtualKeyW" | "MoveFileW" | "OemToCharA" | "RectVisible" | "RemovePropA" | "RestoreDC" | "ScreenToClient" | "SelectClipRgn" | "SetCaretPos" | "SetClipboardData" | "SetEnvironmentVariableA" | "SetEnvironmentVariableW" | "SetFileAttributesW" | "SetMenu" | "SetMenuInfo" | "SetParent" | "SetPriorityClass" | "SetROP2" | "SetThreadAffinityMask" | "SetWindowPlacement" | "SetWindowTextA" | "ShowOwnedPopups" | "SizeofResource" | "SysAllocStringLen" | "TerminateThread" | "UnregisterWaitEx" | "VariantCopy" | "WindowFromPoint" | "SHGetPathFromIDListA" | "SHGetPathFromIDListW" | "StringFromCLSID" | "ConnectNamedPipe" | "CopyEnhMetaFileA" | "SetEnhMetaFileBits" | "OleSetContainedObject" | "UrlIsA" | "Shell_NotifyIconW" | "ImmReleaseContext" | "ImmSetCandidateWindow" => 2,
+        "AddFontResourceExW" | "AttachThreadInput" | "CheckMenuItem" | "CopyFileW" | "CreateStreamOnHGlobal" | "DeleteMenu" | "DeleteTimerQueueTimer" | "EnableMenuItem" | "EnableScrollBar" | "EnumThreadWindows" | "ExtCreateRegion" | "FindResourceA" | "FindResourceW" | "FrameRect" | "GetBitmapBits" | "GetClassInfoA" | "GetClassNameA" | "GetClassNameW" | "GetDCEx" | "GetEnhMetaFileBits" | "GetEnhMetaFileHeader" | "GetEnhMetaFilePaletteEntries" | "GetFileTitleA" | "GetKeyNameTextA" | "GetMenuState" | "GetObjectW" | "GetOutlineTextMetricsW" | "GetPixel" | "GetProcessAffinityMask" | "GetRegionData" | "GetScrollInfo" | "GetWindowTextA" | "GetWindowTextW" | "InflateRect" | "IntersectRect" | "OffsetRect" | "PlayEnhMetaFile" | "Polyline" | "PtInRect" | "PtInRegion" | "ReleaseSemaphore" | "RemoveMenu" | "SetClassLongA" | "SetPropA" | "ShowScrollBar" | "SysReAllocStringLen" | "mmioSeek" | "SafeArrayCreate" | "SafeArrayGetLBound" | "SafeArrayGetUBound" | "SafeArrayPtrOfIndex" | "CreateSymbolicLinkW" | "ExtractAssociatedIconW" => 3,
+        "AdjustWindowRectEx" | "AppendMenuA" | "AppendMenuW" | "CallNextHookEx" | "CreateCaret" | "DefMDIChildProcA" | "DrawEdge" | "DrawFrameControl" | "DrawIcon" | "EnumCalendarInfoA" | "FindWindowExW" | "GetDIBColorTable" | "GetFileVersionInfoA" | "GetFullPathNameA" | "GetMenuItemInfoA" | "GetMessageW" | "GetOverlappedResult" | "GetPaletteEntries" | "GetPrivateProfileIntA" | "GetScrollRange" | "GetTextExtentPoint32A" | "InsertMenuItemA" | "MessageBoxA" | "MessageBoxW" | "SendMessageA" | "SendMessageW" | "SetBrushOrgEx" | "SetDIBColorTable" | "SetFileTime" | "SetLayeredWindowAttributes" | "SetMenuItemInfoA" | "SetMenuItemInfoW" | "SetPixel" | "SetScrollInfo" | "SetScrollPos" | "SetViewportOrgEx" | "SetWindowOrgEx" | "SignalObjectAndWait" | "VariantChangeType" | "VerQueryValueA" | "VirtualProtect" | "WinHelpA" | "WritePrivateProfileStringA" | "SHGetSpecialFolderPathA" | "ChangeTimerQueueTimer" | "SetWinMetaFileBits" | "DragQueryFileW" | "DoDragDrop" | "ImmNotifyIME" | "ImmGetCompositionStringW" | "HtmlHelpA" | "getaddrinfo" => 4,
+        "CallWindowProcA" | "CallWindowProcW" | "DefFrameProcA" | "DrawTextW" | "Ellipse" | "EnumFontFamiliesExW" | "ExcludeClipRect" | "GetDiskFreeSpaceA" | "GetMenuStringA" | "GetStringTypeExA" | "GetThreadTimes" | "GetWinMetaFileBits" | "InsertMenuA" | "IntersectClipRect" | "MapViewOfFile" | "ReadConsoleW" | "ReadFile" | "Rectangle" | "ScrollWindow" | "SetFilePointerEx" | "SetRect" | "SetScrollRange" | "VariantChangeTypeEx" | "WriteConsoleA" | "WriteConsoleW" | "timeSetEvent" | "SHGetFolderPathA" | "PathRelativePathToA" => 5,
+        "CompareStringA" | "CompareStringW" | "CreateDIBitmap" | "CreateFileMappingA" | "FindFirstFileExA" | "GetDateFormatA" | "GetDateFormatW" | "GetTimeFormatW" | "MoveWindow" | "PatBlt" | "RegisterWaitForSingleObject" | "ShellExecuteA" | "ShellExecuteW" | "ToUnicode" | "ReplaceFileW" => 6,
+        "CreateIcon" | "CreateTimerQueueTimer" | "DuplicateHandle" | "FormatMessageA" | "FormatMessageW" | "GetDIBits" | "SendMessageTimeoutW" | "TrackPopupMenu" | "OleCreate" => 7,
+        "DeviceIoControl" | "GetVolumeInformationW" => 8,
+        "DrawIconEx" | "UpdateLayeredWindow" => 9,
+        "StretchBlt" => 11,
+        "MaskBlt" => 12,
+        "CreateFontA" => 14,
+        "RegisterWindowMessageA" | "RegisterWindowMessageW" | "RegisterClipboardFormatA" | "RegisterClipboardFormatW" | "GlobalAddAtomA" | "GlobalAddAtomW" | "AddAtomA" | "AddAtomW" | "GlobalFindAtomA" | "GlobalFindAtomW" | "FindAtomA" | "FindAtomW" | "GlobalDeleteAtom" | "DeleteAtom" => 1,
+        "LoadIconA" => 2,
+        // 実装済みで、32 ビットで取り除く引数の数が無かったもの（Win32 の定義どおり）
+        "AcquireSRWLockExclusive" | "AcquireSRWLockShared" | "CoTaskMemFree" | "CreateFontIndirectW" | "CreateRectRgnIndirect" | "DecodePointer" | "DecodeSystemPointer" | "DispatchMessageW" | "EncodePointer" | "EncodeSystemPointer" | "FindClose" | "FlsAlloc" | "FlsFree" | "FlsGetValue" | "GetDpiForWindow" | "GetFileAttributesA" | "GetFileAttributesW" | "GetNativeSystemInfo" | "GetStartupInfoW" | "GetThreadPriority" | "InitializeConditionVariable" | "InitializeSListHead" | "InitializeSRWLock" | "InterlockedFlushSList" | "IsBadCodePtr" | "IsValidCodePage" | "IsWindow" | "IsWindowVisible" | "OutputDebugStringW" | "RegisterClassExA" | "RegisterClassExW" | "RegisterClassW" | "ReleaseMutex" | "ReleaseSRWLockExclusive" | "ReleaseSRWLockShared" | "RemoveFontMemResourceEx" | "SetCapture" | "SetFocus" | "TrackMouseEvent" | "TranslateMessage" | "TryEnterCriticalSection" | "UnhandledExceptionFilter" | "UpdateWindow" | "WakeAllConditionVariable" | "WakeConditionVariable" | "CreatePalette" | "RealizePalette" => 1,
+        "CoInitializeEx" | "FindFirstFileA" | "FindFirstFileW" | "FindNextFileW" | "FlsSetValue" | "GetClientRect" | "GetCurrentDirectoryW" | "GetDeviceCaps" | "GetMonitorInfoA" | "GetMonitorInfoW" | "GetRgnBox" | "GetTextMetricsA" | "GetTextMetricsW" | "GetWindowInfo" | "GetWindowLongPtrA" | "GetWindowLongPtrW" | "GetWindowLongW" | "GetWindowThreadProcessId" | "InitializeCriticalSectionAndSpinCount" | "IsValidLocale" | "LoadCursorW" | "LoadIconW" | "MonitorFromRect" | "MonitorFromWindow" | "SetGraphicsMode" | "SetMapMode" | "SetMapperFlags" | "SetStretchBltMode" | "SetThreadPriority" | "SetWindowTextW" | "ShowWindow" | "UnregisterClassW" | "ValidateRect" => 2,
+        "CreateMutexA" | "CreateMutexW" | "GetFileAttributesExW" | "GetKerningPairsA" | "GetKerningPairsW" | "GetModuleFileNameW" | "GetModuleHandleExA" | "GetModuleHandleExW" | "GetUpdateRgn" | "HeapSize" | "InitializeCriticalSectionEx" | "InvalidateRect" | "MonitorFromPoint" | "SetWindowLongPtrA" | "SetWindowLongPtrW" | "SetWindowLongW" | "SelectPalette" => 3,
+        "AddFontMemResourceEx" | "CombineRgn" | "CreateRectRgn" | "CreateSemaphoreW" | "DefWindowProcW" | "EnumDisplayMonitors" | "GetLocaleInfoEx" | "HeapSetInformation" | "PostMessageA" | "PostMessageW" | "RedrawWindow" | "SHGetKnownFolderPath" | "SHGetSpecialFolderPathW" | "WaitForMultipleObjects" | "GetSystemPaletteEntries" => 4,
+        "GetGlyphIndicesW" | "PeekMessageW" => 5,
+        "CreateDIBSection" | "FindFirstFileExW" => 6,
+        "CreateFileA" | "CreateFileW" | "GetGlyphOutlineW" | "SetWindowPos" => 7,
+        "CreateWindowExW" | "SetDIBitsToDevice" => 12,
+        "StretchDIBits" => 13,
+        "RegOpenKeyA" | "RegOpenKeyW" => 3,
+        "RegOpenKeyExA" | "RegOpenKeyExW" => 5,
+        "RegQueryValueExA" | "RegQueryValueExW" | "RegSetValueExA" | "RegSetValueExW" => 6,
+        "RegCreateKeyExA" | "RegCreateKeyExW" => 9,
+        "RegEnumKeyExA" | "RegEnumKeyExW" | "RegEnumValueA" | "RegEnumValueW" => 8,
+        "LocalReAlloc" | "GlobalReAlloc" | "VirtualQuery" | "lstrcpynA" => 3,
+        "GetThreadLocale" | "GetSystemDefaultLCID" | "GetUserDefaultLangID" | "GetSystemDefaultLangID" => 0,
         "VirtualFree" => 3,
         // スレッドとイベント（threads.rs）
         "SwitchToThread" => 0,
@@ -275,9 +331,6 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
             Ok(e.mem.alloc32(size.max(4096) as usize) as u64)
         })),
         ("KERNEL32.DLL", "InitializeCriticalSection" | "EnterCriticalSection" | "LeaveCriticalSection" | "DeleteCriticalSection") => Some(Box::new(|_e: &mut Emu| -> R<u64> { Ok(0) })),
-        ("KERNEL32.DLL", "TlsAlloc") => Some(Box::new(|_e: &mut Emu| -> R<u64> { Ok(0) })),
-        ("KERNEL32.DLL", "TlsGetValue") => Some(Box::new(|_e: &mut Emu| -> R<u64> { Ok(0) })),
-        ("KERNEL32.DLL", "TlsSetValue") => Some(Box::new(|_e: &mut Emu| -> R<u64> { Ok(1) })),
         // 画面（エディター）の API は gui_api.rs（MSIMG32 の TransparentBlt、AlphaBlend も）
         ("USER32.DLL" | "GDI32.DLL" | "MSIMG32.DLL", name) => crate::fonts::resolve(name).or_else(|| crate::gui_api_w::resolve(name)).or_else(|| crate::gui_api::resolve(name)),
         (dll, name) => crate::win_stubs::resolve(dll, name),
@@ -354,6 +407,13 @@ pub(crate) fn read_wstr(e: &Emu, p: u64) -> R<String> {
 /// 名前を覚えて、偽のモジュールのハンドルを返す（GetProcAddress で名前に戻す）
 fn fake_module(e: &mut Emu, name: &str) -> u64 {
     let name = name.to_ascii_uppercase();
+    // 拡張子が DLL でないもの（Delphi の言語別のリソースの .ENU など）は無いことにする
+    let file = name.rsplit(['\\', '/']).next().unwrap_or(&name);
+    if let Some((_, ext)) = file.rsplit_once('.') {
+        if !["DLL", "DRV", "OCX", "CPL", "SYS", "EXE"].contains(&ext) {
+            return 0;
+        }
+    }
     let idx = match e.loaded.iter().position(|n| *n == name) {
         Some(i) => i,
         None => {

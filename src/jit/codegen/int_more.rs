@@ -6,7 +6,7 @@ pub(super) fn rw(i: &Instruction) -> Option<Rw> {
     let ok = match i.mnemonic() {
         M::Cdq | M::Cqo | M::Cdqe => true,
         // スレッドは 1 つなので lock とフェンスは何もしない。MXCSR は既定の値だけを持つ（インタープリターと同じ）
-        M::Sfence | M::Lfence | M::Mfence | M::Pause | M::Cld | M::Ldmxcsr => true,
+        M::Sfence | M::Lfence | M::Mfence | M::Pause | M::Ldmxcsr => true,
         M::Stmxcsr => i.op_kind(0) == OpKind::Memory && operand(i, 0).is_some(),
         // 引数 1 はレジスタだけ（xchg のレジスタ, メモリの形はインタープリター）。xadd は add と同じフラグを書く
         M::Xadd if int_operands_ok(i) && i.op_kind(1) == OpKind::Register => return Some(Rw { kill: FALL, emit: FALL, read: 0 }),
@@ -31,7 +31,7 @@ fn rot_count(i: &Instruction) -> u32 {
 
 pub(super) fn emit(asm: &mut Asm, i: &Instruction, insn_addr: u64, count: u32) -> Option<()> {
     match i.mnemonic() {
-        M::Sfence | M::Lfence | M::Mfence | M::Pause | M::Cld | M::Ldmxcsr => {}
+        M::Sfence | M::Lfence | M::Mfence | M::Pause | M::Ldmxcsr => {}
         M::Stmxcsr => {
             asm.body.push(W::I64Const(0x1f80));
             emit_store_dst(asm, i, 4, insn_addr, count)?;

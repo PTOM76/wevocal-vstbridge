@@ -149,6 +149,8 @@ fn resolve_inner(name: &str) -> Option<HostFn> {
         }),
         "PeekMessageA" | "DispatchMessageA" | "SetCursor" => boxed(|_| Ok(0)),
         "GetDoubleClickTime" => boxed(|_| Ok(500)),
+        // GetKeyboardType(0 は種類、1 は下位の種類、2 はファンクションキーの数)。101/102 キーの英語の配列（4、0、12）
+        "GetKeyboardType" => boxed(|e| Ok(match a(e, 1)? { 0 => 4, 1 => 0, _ => 12 })),
         "LoadCursorA" => boxed(|_| Ok(1)),
         "ShowCursor" => boxed(|e| {
             e.gui.cursor_count += if a(e, 1)? != 0 { 1 } else { -1 };

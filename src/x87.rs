@@ -157,6 +157,30 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction) -> R<bool> {
                 cpu.fpop();
             }
         }
+        // st0 の種類（C3、C2、C0 の組。C1 は符号）: 空 101、NaN 001、無限 011、0 100、非正規化数 110、ふつうの数 010
+        M::Fxam => {
+            let a = cpu.st(0);
+            let sign = a.is_sign_negative();
+            let (c3, c2, c0) = if cpu.fpu_depth == 0 {
+                (true, false, true)
+            } else if a.is_nan() {
+                (false, false, true)
+            } else if a.is_infinite() {
+                (false, true, true)
+            } else if a == 0.0 {
+                (true, false, false)
+            } else if a.is_subnormal() {
+                (true, true, false)
+            } else {
+                (false, true, false)
+            };
+            cpu.fpu_c = (c0, sign, c2, c3);
+        }
+        // st0 を 0 と比べる（fcom と同じフラグ）
+        M::Ftst => {
+            let a = cpu.st(0);
+            cpu.fcom(a, 0.0);
+        }
         // 比較して、結果を EFLAGS に入れる（fcomi、fucomi、p 付きは pop）
         M::Fcomi | M::Fcomip | M::Fucomi | M::Fucomip => {
             let b = cpu.st(streg(i.op_register(if i.op_count() > 1 { 1 } else { 0 })).unwrap_or(1));
@@ -196,7 +220,8 @@ pub fn exec(cpu: &mut Cpu, mem: &mut Memory, i: &Instruction) -> R<bool> {
             cpu.fpu_cw = mem.read_n(a, 2)? as u16;
         }
         M::Fninit => cpu.fpu_cw = 0x037f,
-        M::Fnclex | M::Wait => {}
+        // ffree（レジスタを空にする印を付ける）は、空かどうかを持たないので何もしない
+        M::Fnclex | M::Wait | M::Ffree | M::Ffreep => {}
         _ => return Ok(false),
     }
     Ok(true)

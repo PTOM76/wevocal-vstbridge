@@ -102,6 +102,10 @@ impl Vst32 {
         }));
 
         let mut steps = Vec::new();
+        // 静的な TLS の領域を作り、コールバックを DllMain と同じ引数で呼ぶ（64 ビットの vst.rs と同じ）
+        for cb in pe32::setup_tls32(&mut emu, dll, img.base)? {
+            steps.push(Step::Call(cb, vec![Arg::Int(img.base as u64), Arg::Int(1), Arg::Int(0)]));
+        }
         if img.entry != img.base {
             steps.push(Step::Call(img.entry as u64, vec![Arg::Int(img.base as u64), Arg::Int(1), Arg::Int(0)]));
         }

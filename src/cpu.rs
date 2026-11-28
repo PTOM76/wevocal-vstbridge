@@ -10,6 +10,8 @@ pub struct Flags {
     pub sf: bool,
     pub of: bool,
     pub pf: bool,
+    /// 方向フラグ（std で 1、cld で 0）。1 なら文字列の命令（movs、stos など）は後ろへ進む
+    pub df: bool,
 }
 
 #[repr(C)]

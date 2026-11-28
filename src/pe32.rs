@@ -58,6 +58,41 @@ pub fn load(emu: &mut Emu, data: &[u8], resolve: impl Fn(&str, &str) -> Option<c
     Ok(Image32 { base, entry: base + opt.address_of_entry_point(), exports })
 }
 
+/// 静的な TLS（__declspec(thread)）の領域を作り、TEB の fs:[2Ch]（ThreadLocalStoragePointer）に表を置く。TLS のコールバックの番地を返す。
+/// TLS のディレクトリ（data directory の 9 番）は、32 ビットでは 4 バイトずつ: 初期値の始め、終わり、番号を書く所、コールバックの表、0 で埋める大きさ
+pub fn setup_tls32(emu: &mut Emu, data: &[u8], base: u32) -> R<Vec<u64>> {
+    let file = PeFile32::parse(data).map_err(err)?;
+    let Some(dir) = file.data_directories().get(9) else { return Ok(Vec::new()) };
+    let rva = dir.virtual_address.get(LE) as u64;
+    if rva == 0 {
+        return Ok(Vec::new());
+    }
+    let d = base as u64 + rva;
+    let (start, end, index, callbacks, zero) = (emu.mem.read_n(d, 4)?, emu.mem.read_n(d + 4, 4)?, emu.mem.read_n(d + 8, 4)?, emu.mem.read_n(d + 12, 4)?, emu.mem.read_n(d + 16, 4)?);
+    let len = end.saturating_sub(start) as usize;
+    let block = emu.mem.alloc32(len + zero as usize + 16) as u64;
+    let mut tmpl = vec![0u8; len];
+    emu.mem.read(start, &mut tmpl)?;
+    emu.mem.write(block, &tmpl)?;
+    let table = emu.mem.alloc32(64) as u64;
+    emu.mem.write_n(table, 4, block)?;
+    emu.mem.write_n(emu.cpu.fs_base + 0x2c, 4, table)?;
+    if index != 0 {
+        emu.mem.write_n(index, 4, 0)?;
+    }
+    let mut list = Vec::new();
+    if callbacks != 0 {
+        for k in 0..64 {
+            let f = emu.mem.read_n(callbacks + k * 4, 4)?;
+            if f == 0 {
+                break;
+            }
+            list.push(f);
+        }
+    }
+    Ok(list)
+}
+
 /// RVA（番地の相対値）をファイルの位置に変換する（セクションのテーブルから）
 fn rva_to_file(data: &[u8], file: &PeFile32, rva: u32) -> Option<usize> {
     for s in file.section_table().iter() {
