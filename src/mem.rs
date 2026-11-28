@@ -145,7 +145,8 @@ impl Memory {
     }
 
     fn find(&self, addr: u64, len: usize) -> R<(usize, usize)> {
-        let hit = |r: &Region| addr >= r.start && addr + len as u64 <= r.start + r.data.len() as u64;
+        // 番地と長さの足し算はあふれることがある（壊れた番地）。あふれたら当たらない
+        let hit = |r: &Region| addr >= r.start && addr.checked_add(len as u64).is_some_and(|end| end <= r.start.saturating_add(r.data.len() as u64));
         // 直前に当たった領域を先に調べる（多くの読み書きはここで済む。スタック、DLL のデータ、バッファが交互に来るので 4 つ覚える）
         for k in 0..4 {
             let last = self.last_data[k].get();

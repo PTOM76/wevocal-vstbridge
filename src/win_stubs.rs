@@ -47,6 +47,9 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
                 Ok(0)
             })),
             ("OLE32.DLL", "CoTaskMemFree") => ok(0),
+            // DirectDraw と Direct3D は無い（作れなかったことにする。E_FAIL）。0 を返すと、作られていないオブジェクトを使って止まる
+            ("DDRAW.DLL", "DirectDrawCreate" | "DirectDrawCreateEx") | ("D3D9.DLL", "Direct3DCreate9Ex") | ("DSOUND.DLL", "DirectSoundCreate" | "DirectSoundCreate8") => ok(0x8000_4005),
+            ("D3D9.DLL", "Direct3DCreate9") => ok(0),
             // ダイアログは出さず、OK（1）が押されたことにする
             ("USER32.DLL", "DialogBoxParamA" | "DialogBoxParamW" | "DialogBoxIndirectParamA" | "DialogBoxIndirectParamW") => ok(1),
             // 通信は使わない。WSAStartup は成功（WSADATA は 0）、ほかは失敗
@@ -373,7 +376,7 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
         // 複数の待ちはすぐ戻る（WAIT_OBJECT_0）。ミューテックスなどは偽のハンドル（イベントと 1 つの待ちは threads.rs）
         "WaitForMultipleObjects" => ok(0),
         "CreateMutexW" | "CreateMutexA" | "CreateSemaphoreW" => ok(0x200),
-        "GetSystemTimeAsFileTime" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+        "GetSystemTimeAsFileTime" | "GetSystemTimePreciseAsFileTime" => Some(Box::new(|e: &mut Emu| -> R<u64> {
             let t = 0x01DC_0000_0000_0000 + tick(e);
             e.mem.write_n(arg(e, 1)?, 8, t)?;
             Ok(0)

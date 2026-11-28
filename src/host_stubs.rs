@@ -46,6 +46,11 @@ pub fn arg_count(name: &str) -> u64 {
         "MulDiv" => 3,
         "SystemParametersInfoA" | "SystemParametersInfoW" => 4,
         "GetKeyboardLayout" => 1,
+        "GetSystemTimePreciseAsFileTime" => 1,
+        "DirectDrawCreate" | "DirectSoundCreate" | "DirectSoundCreate8" => 3,
+        "DirectDrawCreateEx" => 4,
+        "Direct3DCreate9" => 1,
+        "Direct3DCreate9Ex" => 2,
         "DialogBoxParamA" | "DialogBoxParamW" | "DialogBoxIndirectParamA" | "DialogBoxIndirectParamW" | "CreateDialogParamA" | "CreateDialogParamW" | "CreateDialogIndirectParamA" | "CreateDialogIndirectParamW" => 5,
         "GetSystemTime" => 1,
         "WSAStartup" => 2,
@@ -274,7 +279,8 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
             Ok(1)
         })),
         ("KERNEL32.DLL", "LCMapStringA") => Some(Box::new(|e: &mut Emu| -> R<u64> { lc_map(e, 1) })),
-        ("KERNEL32.DLL", "LCMapStringW") => Some(Box::new(|e: &mut Emu| -> R<u64> { lc_map(e, 2) })),
+        // LCMapStringEx(ロケール名, flags, src, srclen, dst, dstlen, …) は、src から後ろが LCMapStringW と同じ位置
+        ("KERNEL32.DLL", "LCMapStringW" | "LCMapStringEx") => Some(Box::new(|e: &mut Emu| -> R<u64> { lc_map(e, 2) })),
         // CPU の機能（SSE2 など）は全部「無い」と答え、最小の命令だけで動くようにする
         ("KERNEL32.DLL", "IsProcessorFeaturePresent") => Some(Box::new(|_e: &mut Emu| -> R<u64> { Ok(0) })),
         ("KERNEL32.DLL", "GetModuleHandleA") => Some(Box::new(|e: &mut Emu| -> R<u64> {
@@ -333,7 +339,8 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
             // VirtualAlloc(addr, size, ...)。番地の指定があれば（予約した領域の中を使う分だけ確保するなど）その番地を返す。
             // 確保済みでなければ、その番地に領域を置く。指定が無ければ新しく確保する（予約も確保も区別しない）
             let (addr, size) = (arg(e, 1)?, arg(e, 2)?);
-            if addr != 0 {
+            // 番地の指定がありえない範囲（あふれる、ユーザーの番地の外）なら、指定が無いものとして扱う
+            if addr != 0 && addr.checked_add(size).is_some_and(|end| end < 0x7fff_0000_0000) {
                 let page = addr & !0xfff;
                 let end = (addr + size.max(1) + 0xfff) & !0xfff;
                 // 1 ページずつ確かめ、無いページの続きをまとめて置く
