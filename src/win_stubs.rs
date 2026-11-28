@@ -47,6 +47,18 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
                 Ok(0)
             })),
             ("OLE32.DLL", "CoTaskMemFree") => ok(0),
+            // ダイアログは出さず、OK（1）が押されたことにする
+            ("USER32.DLL", "DialogBoxParamA" | "DialogBoxParamW" | "DialogBoxIndirectParamA" | "DialogBoxIndirectParamW") => ok(1),
+            // 通信は使わない。WSAStartup は成功（WSADATA は 0）、ほかは失敗
+            ("WS2_32.DLL" | "WSOCK32.DLL", "WSAStartup") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+                let p = arg(e, 2)?;
+                if p != 0 {
+                    e.mem.write(p, &[0u8; 400])?;
+                    e.mem.write_n(p, 2, 0x202)?;
+                }
+                Ok(0)
+            })),
+            ("WS2_32.DLL" | "WSOCK32.DLL", "WSACleanup") => ok(0),
             // SystemParametersInfoA、W(種類, uiParam, pvParam, fWinIni)。よく問われる項目だけ答える
             ("USER32.DLL", "SystemParametersInfoA" | "SystemParametersInfoW") => {
                 let wide = name.ends_with('W');
@@ -159,6 +171,29 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
         "InitializeCriticalSectionAndSpinCount" | "InitializeCriticalSectionEx" | "TryEnterCriticalSection" | "HeapSetInformation" | "FlsFree" | "TlsFree" | "CloseHandle" | "ReleaseMutex" | "IsValidCodePage" | "IsValidLocale" | "SetThreadPriority" | "FlushFileBuffers" => ok(1),
         "InitializeSListHead" | "InitializeSRWLock" | "AcquireSRWLockExclusive" | "ReleaseSRWLockExclusive" | "AcquireSRWLockShared" | "ReleaseSRWLockShared" | "InitializeConditionVariable" | "WakeConditionVariable" | "WakeAllConditionVariable" | "IsDebuggerPresent" | "SetUnhandledExceptionFilter" | "UnhandledExceptionFilter" | "OutputDebugStringW" | "GetThreadPriority" | "InterlockedFlushSList" => ok(0),
         "GetCurrentProcessId" => ok(0x1000),
+        // SYSTEMTIME（年、月、曜日、日、時、分、秒、ミリ秒。2 バイトずつ）。日時は決まった値（2026-01-01 12:00:00）に、仮の時計の分を足す
+        "GetLocalTime" | "GetSystemTime" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let p = arg(e, 1)?;
+            let s = tick(e) / 1_000_000;
+            let v = [2026, 1, 4, 1, 12 + (s / 3600 % 12), s / 60 % 60, s % 60, 0];
+            for (k, x) in v.iter().enumerate() {
+                e.mem.write_n(p + k as u64 * 2, 2, *x)?;
+            }
+            Ok(0)
+        })),
+        // VirtualFree は何もしない（成功）
+        "VirtualFree" => ok(1),
+        // GetLongPathNameA(短い名前, buf, 長さ)。そのまま写す
+        "GetLongPathNameA" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let (src, dst, n) = (arg(e, 1)?, arg(e, 2)?, arg(e, 3)? as u32 as usize);
+            let s = e.mem.read_cstr(src, 1024)?;
+            if n <= s.len() {
+                return Ok(s.len() as u64 + 1);
+            }
+            e.mem.write(dst, s.as_bytes())?;
+            e.mem.write(dst + s.len() as u64, &[0])?;
+            Ok(s.len() as u64)
+        })),
         // リソース。FindResource(モジュール, 名前, 種類) はデータの項目の番地をハンドルにし、LoadResource と LockResource は中身の番地、SizeofResource は大きさ
         "FindResourceA" | "FindResourceW" | "FindResourceExA" | "FindResourceExW" => {
             let wide = name.ends_with('W');

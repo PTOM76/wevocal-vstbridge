@@ -78,6 +78,8 @@ pub struct Emu {
     pub threads: crate::threads::Threads,
     /// 全命令とレジスタを出す（環境変数 VSTBRIDGE_TRACE。毎命令は読まないよう、作るときに 1 度だけ読む）
     trace: bool,
+    /// VSTBRIDGE_TRACE_RING: 直前の命令だけを溜めておき、止まったときに出す（全部を出すと遅すぎるとき）
+    trace_ring: Option<std::collections::VecDeque<String>>,
     /// デコード済みの命令（番地 → 命令）。コードが書き換わる（自己展開が終わったあと）ことはないとみなす。展開が終わってから使うため、書き込みで無効にする
     decoded: HashMap<u64, (Instruction, Op), FastHash>,
     /// 前もって解いた形（fast.rs）を使うか（トレースや調査のときは使わない）
@@ -159,7 +161,7 @@ impl Emu {
             let _ = mem.write_n(teb + 0x1020, 8, teb + 0x1800);
             cpu.fs_base = teb;
         }
-        Emu { cpu, mem, bits, thunks: HashMap::new(), next_thunk: THUNK_BASE, loaded: Vec::new(), procs: HashMap::new(), heap_sizes: HashMap::new(), heap_free: HashMap::new(), image_base: 0, max_steps: MAX_STEPS, nan_watch: std::env::var("VSTBRIDGE_NAN").is_ok(), call_start: 0, yield_req: false, depth: 0, slicing: false, threads: Default::default(), trace: std::env::var("VSTBRIDGE_TRACE").is_ok(), decoded: HashMap::default(), blocks: Default::default(), jit: Default::default(), jit_insns: 0, jit_calls: 0, jit_miss: HashMap::new(), interp_insns: 0, gui: crate::gui::Gui::new(), use_fast: std::env::var("VSTBRIDGE_NOFAST").is_err() && std::env::var("VSTBRIDGE_TRACE").is_err() && std::env::var("VSTBRIDGE_NAN").is_err(), prof: if std::env::var("VSTBRIDGE_PROF").is_ok() { Some(HashMap::new()) } else { None } }
+        Emu { cpu, mem, bits, thunks: HashMap::new(), next_thunk: THUNK_BASE, loaded: Vec::new(), procs: HashMap::new(), heap_sizes: HashMap::new(), heap_free: HashMap::new(), image_base: 0, max_steps: MAX_STEPS, nan_watch: std::env::var("VSTBRIDGE_NAN").is_ok(), call_start: 0, yield_req: false, depth: 0, slicing: false, threads: Default::default(), trace: std::env::var("VSTBRIDGE_TRACE").is_ok() || std::env::var("VSTBRIDGE_TRACE_RING").is_ok(), trace_ring: std::env::var("VSTBRIDGE_TRACE_RING").is_ok().then(Default::default), decoded: HashMap::default(), blocks: Default::default(), jit: Default::default(), jit_insns: 0, jit_calls: 0, jit_miss: HashMap::new(), interp_insns: 0, gui: crate::gui::Gui::new(), use_fast: std::env::var("VSTBRIDGE_NOFAST").is_err() && std::env::var("VSTBRIDGE_TRACE").is_err() && std::env::var("VSTBRIDGE_TRACE_RING").is_err() && std::env::var("VSTBRIDGE_NAN").is_err(), prof: if std::env::var("VSTBRIDGE_PROF").is_ok() { Some(HashMap::new()) } else { None } }
     }
 
     /// ホストの関数に入口の番地を 1 つ割り当てる（その番地へ飛ぶと f が呼ばれる）
@@ -205,6 +207,10 @@ impl Emu {
         self.depth += 1;
         let r = self.run_nested_inner();
         self.depth -= 1;
+        // 止まったら、溜めておいた直前の命令を出す（一番外の呼び出しで 1 回だけ）
+        if let (Err(f), 0) = (&r, self.depth) {
+            self.dump_trace_ring(f);
+        }
         r
     }
 
@@ -254,7 +260,22 @@ impl Emu {
                 Ok(Some(if self.bits == 32 { v & 0xffff_ffff } else { v }))
             }
             Err(f) if f.0.starts_with("step limit") => Ok(None),
-            Err(f) => Err(f),
+            Err(f) => {
+                self.dump_trace_ring(&f);
+                Err(f)
+            }
+        }
+    }
+
+    /// VSTBRIDGE_TRACE_RING で溜めた直前の命令を出す（中断の YIELD のときは出さない）
+    fn dump_trace_ring(&mut self, f: &Fault) {
+        if f.0.starts_with(YIELD) {
+            return;
+        }
+        if let Some(ring) = &mut self.trace_ring {
+            for l in ring.drain(..) {
+                eprintln!("{l}");
+            }
         }
     }
 
@@ -390,10 +411,19 @@ impl Emu {
         if self.trace {
             let r = &self.cpu.regs;
             let top = self.mem.read_n(r[4], 4).unwrap_or(0xdead_dead);
-            eprintln!(
+            let line = format!(
                 "{:#x}: {:<28} eax={:08x} ecx={:08x} edx={:08x} ebx={:08x} esp={:08x} ebp={:08x} esi={:08x} edi={:08x} [esp]={:08x}",
                 rip, insn.to_string(), r[0] as u32, r[1] as u32, r[2] as u32, r[3] as u32, r[4] as u32, r[5] as u32, r[6] as u32, r[7] as u32, top as u32
             );
+            match &mut self.trace_ring {
+                Some(ring) => {
+                    if ring.len() >= 200 {
+                        ring.pop_front();
+                    }
+                    ring.push_back(line);
+                }
+                None => eprintln!("{line}"),
+            }
         }
         self.cpu.rip = insn.next_ip();
         if self.prof.is_some() {

@@ -46,6 +46,10 @@ pub fn arg_count(name: &str) -> u64 {
         "MulDiv" => 3,
         "SystemParametersInfoA" | "SystemParametersInfoW" => 4,
         "GetKeyboardLayout" => 1,
+        "DialogBoxParamA" | "DialogBoxParamW" | "DialogBoxIndirectParamA" | "DialogBoxIndirectParamW" | "CreateDialogParamA" | "CreateDialogParamW" | "CreateDialogIndirectParamA" | "CreateDialogIndirectParamW" => 5,
+        "GetSystemTime" => 1,
+        "WSAStartup" => 2,
+        "GetLongPathNameA" | "GetLongPathNameW" => 3,
         "LCMapStringEx" => 9,
         "CompareStringEx" => 9,
         "FindResourceExA" | "FindResourceExW" => 4,
@@ -326,13 +330,38 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
             Ok(1)
         })),
         ("KERNEL32.DLL", "VirtualAlloc") => Some(Box::new(|e: &mut Emu| -> R<u64> {
-            // VirtualAlloc(addr, size, ...)
-            let size = arg(e, 2)?;
-            Ok(e.mem.alloc32(size.max(4096) as usize) as u64)
+            // VirtualAlloc(addr, size, ...)。番地の指定があれば（予約した領域の中を使う分だけ確保するなど）その番地を返す。
+            // 確保済みでなければ、その番地に領域を置く。指定が無ければ新しく確保する（予約も確保も区別しない）
+            let (addr, size) = (arg(e, 1)?, arg(e, 2)?);
+            if addr != 0 {
+                let page = addr & !0xfff;
+                let end = (addr + size.max(1) + 0xfff) & !0xfff;
+                // 1 ページずつ確かめ、無いページの続きをまとめて置く
+                let mut p = page;
+                while p < end {
+                    if e.mem.read_n(p, 1).is_err() {
+                        let mut q = p;
+                        while q < end && e.mem.read_n(q, 1).is_err() {
+                            q += 0x1000;
+                        }
+                        e.mem.map(p, (q - p) as usize);
+                        p = q;
+                    } else {
+                        p += 0x1000;
+                    }
+                }
+                if std::env::var("VSTBRIDGE_HEAP").is_ok() { eprintln!("[heap] VirtualAlloc {addr:#x} {size:#x} → {page:#x}"); }
+                return Ok(page);
+            }
+            // 本物の Windows と同じく 64 KB の境目にそろえる（Delphi のメモリ管理は、ページ単位の確保と解放の範囲をこの前提で計算する）
+            let raw = e.mem.alloc32((size.max(4096) + 0x1_0000) as usize) as u64;
+            let at = (raw + 0xffff) & !0xffff;
+            if std::env::var("VSTBRIDGE_HEAP").is_ok() { eprintln!("[heap] VirtualAlloc 0 {size:#x} → {at:#x}"); }
+            Ok(at)
         })),
         ("KERNEL32.DLL", "InitializeCriticalSection" | "EnterCriticalSection" | "LeaveCriticalSection" | "DeleteCriticalSection") => Some(Box::new(|_e: &mut Emu| -> R<u64> { Ok(0) })),
         // 画面（エディター）の API は gui_api.rs（MSIMG32 の TransparentBlt、AlphaBlend も）
-        ("USER32.DLL" | "GDI32.DLL" | "MSIMG32.DLL", name) => crate::fonts::resolve(name).or_else(|| crate::gui_api_w::resolve(name)).or_else(|| crate::gui_api::resolve(name)),
+        ("USER32.DLL" | "GDI32.DLL" | "MSIMG32.DLL", name) => crate::fonts::resolve(name).or_else(|| crate::gui_api_w::resolve(name)).or_else(|| crate::gui_api::resolve(name)).or_else(|| crate::win_stubs::resolve(&dll, name)),
         (dll, name) => crate::win_stubs::resolve(dll, name),
     }
 }
@@ -414,14 +443,26 @@ fn fake_module(e: &mut Emu, name: &str) -> u64 {
             return 0;
         }
     }
+    // 32 ビットの KERNEL32 は、export の表を持つ偽の KERNEL32（pe32::fake_kernel32。0x50000000）を返す
+    let base_name = file.trim_end_matches(".DLL");
+    if e.bits == 32 && base_name == "KERNEL32" && e.mem.read_n(crate::emu::THUNK_BASE, 2).is_ok_and(|v| v == 0x5a4d) {
+        return crate::emu::THUNK_BASE;
+    }
     let idx = match e.loaded.iter().position(|n| *n == name) {
         Some(i) => i,
         None => {
-            e.loaded.push(name);
+            e.loaded.push(name.clone());
             e.loaded.len() - 1
         }
     };
-    0x7000_0000 + idx as u64 * 0x1_0000
+    let handle = 0x7000_0000 + idx as u64 * 0x1_0000;
+    // ハンドルの番地に、DLL の見出しと export の表を置く（DLL の見出しや関数の一覧を自分で読みに来るものがあるため）。32 ビットだけ
+    if e.bits == 32 && e.mem.read_n(handle, 2).is_err() {
+        e.mem.map(handle, crate::pe32::FAKE_IMAGE_SIZE as usize);
+        let dll = e.loaded[idx].clone();
+        let _ = crate::pe32::fake_image(e, handle, &dll, &mut |d, n| resolve(d, n).unwrap_or_else(|| unknown(d, n)));
+    }
+    handle
 }
 
 /// GetModuleHandle。自分（NULL）なら DLL の番地。Windows の基本の DLL（KERNEL32 など）は偽のハンドル、そのほか（mscoree など）は無いことにする
@@ -430,5 +471,6 @@ fn module_handle(e: &mut Emu, p: u64, name: &str) -> u64 {
         return if e.image_base == 0 { 0x1000_0000 } else { e.image_base };
     }
     let up = name.to_ascii_uppercase();
-    if ["KERNEL32", "KERNELBASE", "NTDLL", "USER32", "API-MS-WIN"].iter().any(|k| up.contains(k)) { fake_module(e, &up) } else if e.image_base == 0 { 0x1000_0000 } else { 0 }
+    // mscoree（.NET）だけは無いことにする（あると .NET の初期化の道に入る）
+    if !up.contains("MSCOREE") { fake_module(e, &up) } else if e.image_base == 0 { 0x1000_0000 } else { 0 }
 }

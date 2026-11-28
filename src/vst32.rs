@@ -76,6 +76,7 @@ impl Vst32 {
     pub(crate) fn prepare(dll: &[u8]) -> R<(Emu, Vec<Step>, u64, u64)> {
         let mut emu = Emu::new32();
         let img = pe32::load(&mut emu, dll, host_stubs::resolve, host_stubs::unknown)?;
+        pe32::fake_kernel32(&mut emu, &host_stubs::resolve, &mut host_stubs::unknown)?;
         emu.gui.base = img.base as u64;
         let entry = img.export("VSTPluginMain").or_else(|| img.export("main")).ok_or_else(|| Fault("VSTPluginMain が無い".into()))?;
 

@@ -93,6 +93,67 @@ pub fn setup_tls32(emu: &mut Emu, data: &[u8], base: u32) -> R<Vec<u64>> {
     Ok(list)
 }
 
+/// 偽の KERNEL32 を、ホストの関数の入口（thunk）の並ぶ番地 0x50000000 に置く（MZ と PE の見出しと export の表）。
+/// 圧縮された DLL（ASPack など）の展開の処理は、呼ばれた戻り先の番地から 64 KB ずつ下へ MZ を探して KERNEL32 を見つけ、export の表から GetProcAddress などを引く
+pub fn fake_kernel32(emu: &mut Emu, resolve: &impl Fn(&str, &str) -> Option<crate::emu::HostFn>, unknown: &mut impl FnMut(&str, &str) -> crate::emu::HostFn) -> R<()> {
+    let base = crate::emu::THUNK_BASE;
+    // ホストの関数の入口（thunk）は 0x50000000 から並ぶ。入口の中身を読みに来るものがあるので、並ぶ範囲（2 MB）をまとめてメモリにする（中身は 0）
+    emu.mem.map(base, 0x20_0000);
+    // 見出しと export の表のあとの入口の中身は ret（0xC3）で埋める（入口から関数の終わりを探すものがあるため）
+    emu.mem.write(base + FAKE_IMAGE_SIZE, &vec![0xc3u8; 0x20_0000 - FAKE_IMAGE_SIZE as usize])?;
+    fake_image(emu, base, "KERNEL32.DLL", &mut |dll, name| resolve(dll, name).unwrap_or_else(|| unknown(dll, name)))
+}
+
+/// 偽のモジュールの大きさ（見出しと export の表が収まる）
+pub const FAKE_IMAGE_SIZE: u64 = 0x1_0000;
+
+/// base に、32 ビットの DLL の MZ と PE の見出しと、export の表（known_names の名前すべて）を書く。
+/// 表の関数は、dll の名前で引いたホストの関数の入口（thunk）にする（入口の番地は base からの相対値で書く。32 ビットで回り込んでよい）
+pub fn fake_image(emu: &mut Emu, base: u64, dll: &str, host: &mut dyn FnMut(&str, &str) -> crate::emu::HostFn) -> R<()> {
+    let names = crate::known_names::KNOWN_NAMES;
+    // MZ（e_lfanew=0x40）、PE、ファイルの見出し（i386、オプションの見出しの大きさ 0xe0、DLL）、オプションの見出し（0x10b、image base、大きさ）
+    let pe = base + 0x40;
+    emu.mem.write(base, b"MZ")?;
+    emu.mem.write_n(base + 0x3c, 4, 0x40)?;
+    emu.mem.write(pe, b"PE\0\0")?;
+    emu.mem.write_n(pe + 4, 2, 0x14c)?;
+    emu.mem.write_n(pe + 20, 2, 0xe0)?;
+    emu.mem.write_n(pe + 22, 2, 0x2102)?;
+    let opt = pe + 24;
+    emu.mem.write_n(opt, 2, 0x10b)?;
+    emu.mem.write_n(opt + 28, 4, base)?;
+    emu.mem.write_n(opt + 56, 4, FAKE_IMAGE_SIZE)?;
+    emu.mem.write_n(opt + 92, 4, 16)?;
+    // export の表（data directory の 0 番）を 0x400 から: 見出し 40 バイト、関数の表、名前の表、序数の表、名前の文字列
+    let n = names.len() as u64;
+    let exp = 0x400u64;
+    let (funcs, name_tab, ords, strs) = (exp + 40, exp + 40 + n * 4, exp + 40 + n * 8, exp + 40 + n * 10);
+    emu.mem.write_n(opt + 96, 4, exp)?;
+    emu.mem.write_n(opt + 100, 4, FAKE_IMAGE_SIZE - exp)?;
+    let mut s = strs;
+    let label = format!("{dll}\0");
+    emu.mem.write(base + s, label.as_bytes())?;
+    emu.mem.write_n(base + exp + 12, 4, s)?;
+    s += label.len() as u64;
+    emu.mem.write_n(base + exp + 16, 4, 1)?;
+    emu.mem.write_n(base + exp + 20, 4, n)?;
+    emu.mem.write_n(base + exp + 24, 4, n)?;
+    emu.mem.write_n(base + exp + 28, 4, funcs)?;
+    emu.mem.write_n(base + exp + 32, 4, name_tab)?;
+    emu.mem.write_n(base + exp + 36, 4, ords)?;
+    for (k, name) in names.iter().enumerate() {
+        let k = k as u64;
+        let thunk = emu.add_thunk_stdcall(host(dll, name), crate::host_stubs::arg_count(name));
+        emu.mem.write_n(base + funcs + k * 4, 4, thunk.wrapping_sub(base) & 0xffff_ffff)?;
+        emu.mem.write_n(base + name_tab + k * 4, 4, s)?;
+        emu.mem.write_n(base + ords + k * 2, 2, k)?;
+        emu.mem.write(base + s, name.as_bytes())?;
+        emu.mem.write(base + s + name.len() as u64, &[0])?;
+        s += name.len() as u64 + 1;
+    }
+    Ok(())
+}
+
 /// RVA（番地の相対値）をファイルの位置に変換する（セクションのテーブルから）
 fn rva_to_file(data: &[u8], file: &PeFile32, rva: u32) -> Option<usize> {
     for s in file.section_table().iter() {
