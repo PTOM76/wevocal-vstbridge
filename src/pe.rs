@@ -53,12 +53,11 @@ pub fn load(mem: &mut Memory, data: &[u8]) -> R<Image> {
         .iter()
         .map(|e| (String::from_utf8_lossy(e.name()).into_owned(), e.address() - want + base))
         .collect();
+    // 表の終わりの 0 が無いなど、object が受け付けない形の DLL もある（解決は patch_imports がメモリからたどるので、一覧は空でよい）
     let imports = file
         .imports()
-        .map_err(err)?
-        .iter()
-        .map(|i| (String::from_utf8_lossy(i.library()).into_owned(), String::from_utf8_lossy(i.name()).into_owned(), 0))
-        .collect();
+        .map(|v| v.iter().map(|i| (String::from_utf8_lossy(i.library()).into_owned(), String::from_utf8_lossy(i.name()).into_owned(), 0)).collect())
+        .unwrap_or_default();
     let _ = file.symbols().count();
     let _ = data;
     Ok(Image { base, size, entry: base + opt.address_of_entry_point() as u64, exports, imports })
