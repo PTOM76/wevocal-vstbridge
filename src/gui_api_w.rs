@@ -168,7 +168,20 @@ pub fn resolve(name: &str) -> Option<HostFn> {
             e.gui.posted.push(m);
             Ok(1)
         }),
-"TranslateMessage" | "SetWindowTextW" | "TrackMouseEvent" | "SetFocus" | "SetCapture" | "ReleaseCapture" | "ValidateRect" => boxed(|_| Ok(1)),
+        "TranslateMessage" | "SetWindowTextW" | "TrackMouseEvent" | "SetFocus" | "ValidateRect" => boxed(|_| Ok(1)),
+        // マウスを捕まえる窓を覚える（SetCapture は前の窓を返す）
+        "SetCapture" => boxed(|e| {
+            let old = e.gui.capture;
+            e.gui.capture = a(e, 1)?;
+            Ok(old as u64)
+        }),
+        "ReleaseCapture" => boxed(|e| {
+            e.gui.capture = 0;
+            Ok(1)
+        }),
+        "GetCapture" => boxed(|e| Ok(e.gui.capture as u64)),
+        // メッセージの時刻は今の経過時間（ms）。JUCE は前より古い移動を捨てる
+        "GetMessageTime" => boxed(|e| Ok(crate::win_stubs::tick(e) / 1000 & 0x7fff_ffff)),
         // 窓を作ったスレッド（どの窓もメインのスレッドで作る。id は GetCurrentThreadId のメインと同じ 1）と、プロセスの id（あれば書く）。
         // JUCE は今のスレッドと比べて、窓のスレッドかどうかを見る
         "GetWindowThreadProcessId" => boxed(|e| {

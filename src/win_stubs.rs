@@ -4,7 +4,7 @@ use crate::host_stubs::arg;
 use crate::mem::R;
 
 /// 時計の代わり（呼ぶたびに進める。本物の時刻は要らない）
-fn tick(e: &mut Emu) -> u64 {
+pub(crate) fn tick(e: &mut Emu) -> u64 {
     let t = e.heap_sizes.entry(TICK_KEY).or_insert(0);
     *t += 1000;
     *t as u64
