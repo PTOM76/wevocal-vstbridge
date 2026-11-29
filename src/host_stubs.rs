@@ -54,6 +54,7 @@ pub fn arg_count(name: &str) -> u64 {
         "DialogBoxParamA" | "DialogBoxParamW" | "DialogBoxIndirectParamA" | "DialogBoxIndirectParamW" | "CreateDialogParamA" | "CreateDialogParamW" | "CreateDialogIndirectParamA" | "CreateDialogIndirectParamW" => 5,
         "GetSystemTime" => 1,
         "WSAStartup" => 2,
+        "htonl" | "ntohl" | "htons" | "ntohs" | "#8" | "#9" | "#14" | "#15" => 1,
         "GetLongPathNameA" | "GetLongPathNameW" => 3,
         "LCMapStringEx" => 9,
         "CompareStringEx" => 9,

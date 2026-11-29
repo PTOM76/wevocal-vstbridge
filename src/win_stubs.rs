@@ -106,6 +106,9 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
                 Ok(0)
             })),
             ("WS2_32.DLL" | "WSOCK32.DLL", "WSACleanup") => ok(0),
+            // バイト順の入れ替え（状態の保存で使うものがある）。序数でも呼ばれる（8 htonl、9 htons、14 ntohl、15 ntohs）
+            ("WS2_32.DLL" | "WSOCK32.DLL", "htonl" | "ntohl" | "#8" | "#14") => Some(Box::new(|e: &mut Emu| -> R<u64> { Ok((arg(e, 1)? as u32).swap_bytes() as u64) })),
+            ("WS2_32.DLL" | "WSOCK32.DLL", "htons" | "ntohs" | "#9" | "#15") => Some(Box::new(|e: &mut Emu| -> R<u64> { Ok((arg(e, 1)? as u16).swap_bytes() as u64) })),
             // SystemParametersInfoA、W(種類, uiParam, pvParam, fWinIni)。よく問われる項目だけ答える
             ("USER32.DLL", "SystemParametersInfoA" | "SystemParametersInfoW") => {
                 let wide = name.ends_with('W');

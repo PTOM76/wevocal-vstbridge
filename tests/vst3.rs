@@ -32,7 +32,7 @@ fn vst3_load_and_process() {
         let x = vec![0.1f32; n];
         p.process(&[x.clone(), x], n).expect("process after set");
         assert!((p.get_param(i).expect("get") - v).abs() < 0.02, "つまみの値が読み返せない");
-        // 状態: 保存して、新しく開いたものに戻すと、つまみの値が同じになる（Multiply はまだ戻らない。memo/vst3.md）
+        // 状態: 保存して、新しく開いたものに戻すと、つまみの値が同じになる
         let state = p.get_state().expect("get_state");
         assert!(state.len() > 8, "状態が空");
         let mut q = Vst3Plugin::open(&dll, 48000.0).expect("reopen");
