@@ -105,7 +105,7 @@ fn set_region(e: &mut Emu, h: u32, r: Rect) -> u64 {
 pub fn resolve(name: &str) -> Option<HostFn> {
     match name {
         // ---- ウィンドウ ----
-        "RegisterClassExW" | "RegisterClassW" | "RegisterClassExA" => {
+        "RegisterClassExW" | "RegisterClassW" | "RegisterClassExA" | "RegisterClassA" => {
             let (ex, wide) = (name.contains("Ex"), name.ends_with('W'));
             boxed(move |e| {
                 let (wc, w) = (arg(e, 1)?, pw(e));

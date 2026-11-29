@@ -65,15 +65,6 @@ pub fn resolve(name: &str) -> Option<HostFn> {
 fn resolve_inner(name: &str) -> Option<HostFn> {
     match name {
         // ---- ウィンドウ ----
-        "RegisterClassA" => boxed(|e| {
-            let wc = a(e, 1)? as u64;
-            let wndproc = e.mem.read_n(wc + 4, 4)? as u32;
-            let bg = e.mem.read_n(wc + 28, 4)? as u32;
-            let cname = e.mem.read_cstr(e.mem.read_n(wc + 36, 4)?, 128)?;
-            let atom = 0xc000 + e.gui.classes.len() as u32;
-            e.gui.classes.insert(cname, crate::gui::Class { atom, wndproc, bg });
-            Ok(atom as u64)
-        }),
         "UnregisterClassA" => boxed(|_| Ok(1)),
         "CreateWindowExA" => boxed(|e| {
             let cptr = a(e, 2)?;
