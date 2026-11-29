@@ -28,10 +28,15 @@ const LOW_BASE: u64 = 0x1000_0000;
 
 /// DLL を置く。希望の番地（ImageBase）が 4GB を超えるときは LOW_BASE に置き、再配置の表で番地を直す
 pub fn load(mem: &mut Memory, data: &[u8]) -> R<Image> {
+    load_at(mem, data, None)
+}
+
+/// DLL を置く。at を渡すとその番地に置く（プラグインが LoadLibrary で読む 2 つ目の DLL。プラグインと重ならない所）
+pub fn load_at(mem: &mut Memory, data: &[u8], at: Option<u64>) -> R<Image> {
     let file = PeFile64::parse(data).map_err(err)?;
     let opt = file.nt_headers().optional_header();
     let want = opt.image_base();
-    let base = if want + opt.size_of_image() as u64 > 1 << 32 { LOW_BASE } else { want };
+    let base = at.unwrap_or(if want + opt.size_of_image() as u64 > 1 << 32 { LOW_BASE } else { want });
     let size = opt.size_of_image() as u64;
     let headers = opt.size_of_headers() as usize;
     mem.map(base, size as usize);

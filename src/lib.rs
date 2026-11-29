@@ -2,6 +2,7 @@
 //! HANDOFF.md と、WeVocal Studio の memo/effects.md の 6 章を参照
 pub mod blocks;
 pub mod cpu;
+pub mod crt;
 pub mod emu;
 pub mod exec;
 pub mod f80;

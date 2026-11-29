@@ -47,6 +47,51 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
                 Ok(0)
             })),
             ("OLE32.DLL", "CoTaskMemFree") => ok(0),
+            // 特別なフォルダー（CSIDL）。共有のデータ（0x23）は C:\ProgramData（MeldaProduction は本体の DLL をここから探す）
+            ("SHELL32.DLL", "SHGetFolderPathW") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+                let path = match arg(e, 2)? & 0xff {
+                    0x23 => "C:\\ProgramData",
+                    0x24 => "C:\\Windows",
+                    0x26 => "C:\\Program Files",
+                    0x2b => "C:\\Program Files\\Common Files",
+                    _ => "C:\\vst",
+                };
+                write_wstr(e, arg(e, 5)?, path)?;
+                Ok(0)
+            })),
+            // GUID（設定の識別などに使う。中身は決まった値でよい）
+            ("OLE32.DLL", "CoCreateGuid") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+                let n = tick(e);
+                let p = arg(e, 1)?;
+                e.mem.write_n(p, 8, 0x5745_564f_4341_4c00 ^ n)?;
+                e.mem.write_n(p + 8, 8, 0x0123_4567_89ab_cdef ^ n.rotate_left(17))?;
+                Ok(0)
+            })),
+            // 文字列か 1 文字（上位が 0）を大文字、小文字にする
+            ("USER32.DLL", "CharUpperW" | "CharLowerW") => {
+                let upper = name == "CharUpperW";
+                Some(Box::new(move |e: &mut Emu| -> R<u64> {
+                    let p = arg(e, 1)?;
+                    let conv = |c: u32| char::from_u32(c).map_or(c, |ch| if upper { ch.to_uppercase().next().unwrap_or(ch) as u32 } else { ch.to_lowercase().next().unwrap_or(ch) as u32 });
+                    if p >> 16 == 0 {
+                        return Ok(conv(p as u32) as u64);
+                    }
+                    for i in 0.. {
+                        let c = e.mem.read_n(p + i * 2, 2)? as u32;
+                        if c == 0 {
+                            break;
+                        }
+                        e.mem.write_n(p + i * 2, 2, conv(c) as u64 & 0xffff)?;
+                    }
+                    Ok(p)
+                }))
+            }
+            // メッセージボックスは出さない（内容は記録して、OK を押したことにする）
+            ("USER32.DLL", "MessageBoxW") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+                let text = crate::host_stubs::read_wstr(e, arg(e, 2)?).unwrap_or_default();
+                eprintln!("[MessageBoxW] {text}");
+                Ok(1)
+            })),
             // DirectDraw と Direct3D は無い（作れなかったことにする。E_FAIL）。0 を返すと、作られていないオブジェクトを使って止まる
             ("DDRAW.DLL", "DirectDrawCreate" | "DirectDrawCreateEx") | ("D3D9.DLL", "Direct3DCreate9Ex") | ("DSOUND.DLL", "DirectSoundCreate" | "DirectSoundCreate8") => ok(0x8000_4005),
             ("D3D9.DLL", "Direct3DCreate9") => ok(0),

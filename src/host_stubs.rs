@@ -117,6 +117,12 @@ pub fn arg_count(name: &str) -> u64 {
 /// 知っている import なら、その振る舞いのホスト関数を返す（dll の大文字小文字は気にしない）
 pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
     let mut dll = dll.to_ascii_uppercase();
+    // C のランタイム（crt.rs）
+    if crate::crt::is_crt(&dll) {
+        if let Some(f) = crate::crt::resolve(name) {
+            return Some(f);
+        }
+    }
     // API セット（api-ms-win-core-…）と KERNELBASE の関数は KERNEL32 と同じものとして扱う（新しい C のランタイムは GetProcAddress でこちらから引く）
     if dll.starts_with("API-MS-WIN-") || dll.starts_with("KERNELBASE") {
         dll = "KERNEL32.DLL".into();
@@ -128,13 +134,41 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
     }
     match (dll.as_str(), name) {
         // LoadLibrary(name)。本物の読み込みはせず、名前を覚えて偽のハンドルを返す（GetProcAddress で名前に戻す）
+        // ホストが中身を渡した DLL（extra_dlls）は本物として読み込む
         ("KERNEL32.DLL", "LoadLibraryA" | "LoadLibraryExA") => Some(Box::new(|e: &mut Emu| -> R<u64> {
             let name = e.mem.read_cstr(arg(e, 1)?, 260)?;
+            if let Some(h) = load_extra(e, &name)? {
+                return Ok(h);
+            }
             Ok(fake_module(e, &name))
         })),
         ("KERNEL32.DLL", "LoadLibraryW" | "LoadLibraryExW") => Some(Box::new(|e: &mut Emu| -> R<u64> {
             let name = read_wstr(e, arg(e, 1)?)?;
+            if let Some(h) = load_extra(e, &name)? {
+                return Ok(h);
+            }
             Ok(fake_module(e, &name))
+        })),
+        ("KERNEL32.DLL", "FreeLibrary") => Some(Box::new(|_e: &mut Emu| -> R<u64> { Ok(1) })),
+        ("KERNEL32.DLL", "OutputDebugStringA" | "OutputDebugStringW") => Some(Box::new(|_e: &mut Emu| -> R<u64> { Ok(0) })),
+        // FoldStringW(flags, src, srclen, dst, dstlen)。変換はせず写す（dstlen が 0 なら要る長さ）
+        ("KERNEL32.DLL", "FoldStringW") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let (src, len, dst, cap) = (arg(e, 2)?, arg(e, 3)? as u32 as i32, arg(e, 4)?, arg(e, 5)?);
+            let n = if len < 0 { read_wstr(e, src)?.encode_utf16().count() as u64 + 1 } else { len as u64 };
+            if cap == 0 {
+                return Ok(n);
+            }
+            let n = n.min(cap);
+            for i in 0..n {
+                let c = e.mem.read_n(src + i * 2, 2)?;
+                e.mem.write_n(dst + i * 2, 2, c)?;
+            }
+            Ok(n)
+        })),
+        // 渡された DLL は、どのフォルダーにあることにしても有る（プラグインが読み込む前に有るかを確かめる）。ほかは無い
+        ("KERNEL32.DLL", "GetFileAttributesW") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let name = read_wstr(e, arg(e, 1)?)?;
+            Ok(if e.extra_dlls.contains_key(&file_key(&name)) { 0x80 } else { 0xffff_ffff })
         })),
         ("KERNEL32.DLL", "GetProcAddress") => Some(Box::new(|e: &mut Emu| -> R<u64> {
             // GetProcAddress(handle, name)。ハンドルから DLL 名を引き、関数名があれば入口を作って返す
@@ -145,6 +179,10 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
                 return Ok(0);
             }
             let name = e.mem.read_cstr(name_ptr, 128)?;
+            // 本物として読み込んだ DLL は、その export の番地
+            if let Some((_, exports)) = e.modules.values().find(|(base, _)| *base == handle) {
+                return Ok(exports.iter().find(|(n, _)| *n == name).map_or(0, |(_, a)| *a));
+            }
             let dll = if handle >= 0x7000_0000 { e.loaded.get(((handle - 0x7000_0000) / 0x1_0000) as usize).cloned() } else { Some("KERNEL32.DLL".to_string()) };
             let Some(dll) = dll else { return Ok(0) };
             // 同じ関数には同じ入口を返す
@@ -376,6 +414,51 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
 
 /// 用意していない import（画面を描く GDI32、USER32 など）は、何もせず無害な値を返すだけにする。
 /// 本物の挙動とは違うので、画面を描く結果やファイルの読み書きは当てにできない（音の処理だけを試すための割り切り）
+thread_local! {
+    /// 次に作る Emu に渡す DLL（ファイル名の大文字 → 中身）。add_extra_dll で足す
+    static EXTRA: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Vec<u8>>>> = Default::default();
+}
+
+/// プラグインが LoadLibrary で読む DLL を渡す（MeldaProduction の本体の DLL など）。このあと作るプラグインから使う
+pub fn add_extra_dll(file_name: &str, data: Vec<u8>) {
+    EXTRA.with(|m| m.borrow_mut().insert(file_key(file_name), std::rc::Rc::new(data)));
+}
+
+pub(crate) fn extra_dlls() -> std::collections::HashMap<String, std::rc::Rc<Vec<u8>>> {
+    EXTRA.with(|m| m.borrow().clone())
+}
+
+/// パスからファイル名だけを大文字で取り出す
+fn file_key(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_uppercase()
+}
+
+/// 本物として読み込む 2 つ目以降の DLL の置き場（プラグインは 0x10000000、ヒープは 0x60000000 から）
+const EXTRA_BASE: u64 = 0x2000_0000;
+
+/// 渡された DLL なら読み込み（1 回だけ）、置いた番地を返す。置く、import をつなぐ、TLS のコールバックと DllMain を呼ぶ。64 ビットだけ
+fn load_extra(e: &mut Emu, name: &str) -> R<Option<u64>> {
+    let key = file_key(name);
+    if let Some((base, _)) = e.modules.get(&key) {
+        return Ok(Some(*base));
+    }
+    let Some(data) = e.extra_dlls.get(&key).cloned() else { return Ok(None) };
+    if e.bits != 64 {
+        return Ok(None);
+    }
+    let at = e.modules.values().map(|(b, _)| *b).max().map_or(EXTRA_BASE, |b| (b + 0x1000_0000) & !0xfff_ffff);
+    let img = crate::pe::load_at(&mut e.mem, &data, Some(at))?;
+    e.modules.insert(key, (img.base, img.exports.clone()));
+    crate::pe::patch_imports(e, &data, img.base, resolve, unknown)?;
+    for cb in crate::pe::setup_tls(e, &data, img.base)? {
+        e.call(cb, &[crate::emu::Arg::Int(img.base), crate::emu::Arg::Int(1), crate::emu::Arg::Int(0)])?;
+    }
+    if img.entry != img.base {
+        e.call(img.entry, &[crate::emu::Arg::Int(img.base), crate::emu::Arg::Int(1), crate::emu::Arg::Int(0)])?;
+    }
+    Ok(Some(img.base))
+}
+
 pub fn unknown(dll: &str, name: &str) -> HostFn {
     eprintln!("[host_stubs] 未対応の import: {dll} ! {name}（0 を返す）");
     let label = format!("{dll} ! {name}");

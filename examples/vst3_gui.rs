@@ -5,6 +5,10 @@ use vstbridge::vst3_process::Vst3Plugin;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dll = std::fs::read(&args[1]).expect("read");
+    // プラグインが LoadLibrary で読む DLL（; で区切る。MeldaProduction の本体など）
+    for p in std::env::var("VSTBRIDGE_EXTRA_DLL").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
+        vstbridge::host_stubs::add_extra_dll(p, std::fs::read(p).expect("read extra"));
+    }
     let mut p = Vst3Plugin::open(&dll, 48000.0).expect("open");
     println!("画面 {}", p.has_editor());
     let t = std::time::Instant::now();

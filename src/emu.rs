@@ -56,6 +56,10 @@ pub struct Emu {
     pub loaded: Vec<String>,
     /// GetProcAddress で作った入口の番地（DLL 名と関数名ごとに 1 つだけ作る）
     pub procs: HashMap<(String, String), u64>,
+    /// LoadLibrary で本物として読み込んだ DLL（ファイル名の大文字 → 置いた番地と export の表）。中身は extra_dlls から
+    pub modules: HashMap<String, (u64, Vec<(String, u64)>)>,
+    /// LoadLibrary で本物として読み込める DLL（ファイル名の大文字 → 中身）。ホストが渡す
+    pub extra_dlls: HashMap<String, std::rc::Rc<Vec<u8>>>,
     /// ホストのヒープで確保したブロックの大きさ（番地 → バイト数）。HeapReAlloc で中身を写すために覚える
     pub heap_sizes: HashMap<u64, usize>,
     /// HeapFree で返された領域（16 バイトにそろえた大きさ → 番地）。同じ大きさの HeapAlloc で使い回す
@@ -161,7 +165,7 @@ impl Emu {
             let _ = mem.write_n(teb + 0x1020, 8, teb + 0x1800);
             cpu.fs_base = teb;
         }
-        Emu { cpu, mem, bits, thunks: HashMap::new(), next_thunk: THUNK_BASE, loaded: Vec::new(), procs: HashMap::new(), heap_sizes: HashMap::new(), heap_free: HashMap::new(), image_base: 0, max_steps: MAX_STEPS, nan_watch: std::env::var("VSTBRIDGE_NAN").is_ok(), call_start: 0, yield_req: false, depth: 0, slicing: false, threads: Default::default(), trace: std::env::var("VSTBRIDGE_TRACE").is_ok() || std::env::var("VSTBRIDGE_TRACE_RING").is_ok(), trace_ring: std::env::var("VSTBRIDGE_TRACE_RING").is_ok().then(Default::default), decoded: HashMap::default(), blocks: Default::default(), jit: Default::default(), jit_insns: 0, jit_calls: 0, jit_miss: HashMap::new(), interp_insns: 0, gui: crate::gui::Gui::new(), use_fast: std::env::var("VSTBRIDGE_NOFAST").is_err() && std::env::var("VSTBRIDGE_TRACE").is_err() && std::env::var("VSTBRIDGE_TRACE_RING").is_err() && std::env::var("VSTBRIDGE_NAN").is_err(), prof: if std::env::var("VSTBRIDGE_PROF").is_ok() { Some(HashMap::new()) } else { None } }
+        Emu { cpu, mem, bits, thunks: HashMap::new(), next_thunk: THUNK_BASE, loaded: Vec::new(), procs: HashMap::new(), modules: HashMap::new(), extra_dlls: crate::host_stubs::extra_dlls(), heap_sizes: HashMap::new(), heap_free: HashMap::new(), image_base: 0, max_steps: MAX_STEPS, nan_watch: std::env::var("VSTBRIDGE_NAN").is_ok(), call_start: 0, yield_req: false, depth: 0, slicing: false, threads: Default::default(), trace: std::env::var("VSTBRIDGE_TRACE").is_ok() || std::env::var("VSTBRIDGE_TRACE_RING").is_ok(), trace_ring: std::env::var("VSTBRIDGE_TRACE_RING").is_ok().then(Default::default), decoded: HashMap::default(), blocks: Default::default(), jit: Default::default(), jit_insns: 0, jit_calls: 0, jit_miss: HashMap::new(), interp_insns: 0, gui: crate::gui::Gui::new(), use_fast: std::env::var("VSTBRIDGE_NOFAST").is_err() && std::env::var("VSTBRIDGE_TRACE").is_err() && std::env::var("VSTBRIDGE_TRACE_RING").is_err() && std::env::var("VSTBRIDGE_NAN").is_err(), prof: if std::env::var("VSTBRIDGE_PROF").is_ok() { Some(HashMap::new()) } else { None } }
     }
 
     /// ホストの関数に入口の番地を 1 つ割り当てる（その番地へ飛ぶと f が呼ばれる）
