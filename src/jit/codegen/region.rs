@@ -13,6 +13,49 @@ struct Block {
     term: Term,
     /// 終わりが表を引く間接の jmp なら、表から読んだ飛び先（候補。実際の飛び先とは実行のときに比べる）
     table: Vec<u64>,
+    /// ブロックの中に埋め込んだ、短い前向きの分岐（insns の何番目の手前にあるか、条件、飛び越える命令の数）。条件が成り立てば飛び越える
+    skips: Vec<(usize, ConditionCode, usize)>,
+}
+
+/// 飛び越える命令の数と長さ（バイト）の上限
+const SKIP_INSNS: usize = 6;
+const SKIP_BYTES: u64 = 48;
+
+/// jcc が数命令だけを前へ飛び越えて合流する形なら、飛び越える命令（分岐、call、ret、x87 を含まない）を返す。
+/// 合流点でブロックを切らずに wasm の if で書くため（非常に小さい値を 0 にする処理などで、合流点が多いとまとめが途中で切れる）
+fn skip_body(mem: &Memory, bits: u32, j: &Instruction) -> Option<Vec<Instruction>> {
+    let (from, to) = (j.next_ip(), j.near_branch_target());
+    if to <= from || to - from > SKIP_BYTES {
+        return None;
+    }
+    let bytes = mem.fetch(from, (to - from) as usize).ok()?;
+    let mut dec = Decoder::with_ip(bits, bytes, from, DecoderOptions::NONE);
+    let mut out = Vec::new();
+    while dec.can_decode() {
+        let i = dec.decode();
+        if i.is_invalid() || i.flow_control() != FlowControl::Next || x87::is_x87(i.mnemonic()) || insn_rw(&i).is_none() || out.len() >= SKIP_INSNS {
+            return None;
+        }
+        out.push(i);
+    }
+    // 命令の境目がちょうど合流点で終わること
+    (out.last()?.next_ip() == to).then_some(out)
+}
+
+/// 条件 c を求めるのに読むフラグ（push_cond が読むもの）
+fn cond_reads(c: ConditionCode) -> u8 {
+    use ConditionCode as C;
+    match c {
+        C::o | C::no => FOF,
+        C::b | C::ae => FCF,
+        C::e | C::ne => FZF,
+        C::be | C::a => FCF | FZF,
+        C::s | C::ns => FSF,
+        C::p | C::np => FPF,
+        C::l | C::ge => FSF | FOF,
+        C::le | C::g => FZF | FSF | FOF,
+        _ => FALL,
+    }
 }
 
 /// 表を引く間接の jmp から、飛び先の候補を読む（近くの番地で、命令として読めるものだけ。最大 64 個）。
@@ -55,6 +98,7 @@ fn table_targets(mem: &Memory, insns: &[Instruction], i: &Instruction, regs: &[u
 fn scan(mem: &Memory, bits: u32, start: u64, max_block: usize, regs: &[u64; 16]) -> Option<Block> {
     let mut insns: Vec<Instruction> = Vec::new();
     let mut rip = start;
+    let mut skips = Vec::new();
     let term;
     loop {
         let bytes = mem.fetch(rip, 16).ok()?;
@@ -72,6 +116,13 @@ fn scan(mem: &Memory, bits: u32, start: u64, max_block: usize, regs: &[u64; 16])
             if insn.mnemonic() == M::Jmp && matches!(insn.op_kind(0), OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64) {
                 term = Term::Jmp(insn.near_branch_target());
             } else if is_jcc(&insn) {
+                // 短く前へ飛び越えて合流するなら、ブロックを切らずに埋め込んで続ける
+                if let Some(body) = skip_body(mem, bits, &insn).filter(|b| insns.len() + b.len() < max_block) {
+                    skips.push((insns.len(), insn.condition_code(), body.len()));
+                    insns.extend(body);
+                    rip = insn.near_branch_target();
+                    continue;
+                }
                 term = Term::Jcc(insn.condition_code(), insn.near_branch_target(), next);
             } else if stack::term_ok(&insn) {
                 term = Term::Flow(insn);
@@ -101,26 +152,58 @@ fn scan(mem: &Memory, bits: u32, start: u64, max_block: usize, regs: &[u64; 16])
         Term::Flow(i) => table_targets(mem, &insns, i, regs),
         _ => Vec::new(),
     };
-    Some(Block { insns, term, table })
+    Some(Block { insns, term, table, skips })
 }
 
 /// ブロックの命令（終わりの分岐は除く）を asm.body に書く。作れなければ None
 fn emit_body(asm: &mut Asm, b: &Block) -> Option<()> {
     // フラグの生死（後ろ向き。ブロック末では全フラグ生存とみなす）。読まれる前に必ず上書きされるフラグは作らない
     let n = b.insns.len();
+    // 飛び越えることがある命令と、その手前の分岐の条件
+    let mut skipped = vec![false; n];
+    let mut jcc_at: Vec<Option<(ConditionCode, usize)>> = vec![None; n];
+    for &(p, cc, len) in &b.skips {
+        skipped[p..p + len].iter_mut().for_each(|x| *x = true);
+        jcc_at[p] = Some((cc, len));
+    }
     let mut live = vec![0u8; n];
     let mut need = FALL;
     for k in (0..n).rev() {
         let f = insn_rw(&b.insns[k])?;
         live[k] = f.emit & need;
-        need = (need & !f.kill) | f.read;
+        // 飛び越えることがある命令は、フラグを上書きしないものとして扱う（飛び越えたときは前の値が要る）
+        let kill = if skipped[k] { 0 } else { f.kill };
+        need = (need & !kill) | f.read;
+        // 命令 k の手前の分岐は、条件のフラグを読む
+        if let Some((cc, _)) = jcc_at[k] {
+            need |= cond_reads(cc);
+        }
     }
     // 写しはブロックの中だけで使う（ブロックの入口はいろいろな所から来る。終わりの分岐はメモリを読む）
     asm.cached = 0;
+    // 開いている if の終わり（この命令の手前で閉じる）と、if の手前の写し
+    let mut open: Option<(usize, u16)> = None;
     for (k, insn) in b.insns.iter().enumerate() {
+        if let Some((end, cached)) = open.filter(|&(end, _)| end == k) {
+            asm.body.push(W::End);
+            // if の中で作った写しは、飛び越えたときには無い
+            asm.cached = cached;
+            open = None;
+            let _ = end;
+        }
+        if let Some((cc, len)) = jcc_at[k] {
+            // 条件が成り立てば飛び越える（成り立たないときだけ中を動かす）
+            asm.push_cond(cc);
+            asm.body.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+            open = Some((k + len, asm.cached));
+        }
         asm.flag_mask = live[k];
         asm.preload_regs(insn);
         emit_insn(asm, insn, insn.ip(), k as u32)?;
+    }
+    if let Some((_, cached)) = open {
+        asm.body.push(W::End);
+        asm.cached = cached;
     }
     asm.cached = 0;
     asm.flag_mask = FALL;
