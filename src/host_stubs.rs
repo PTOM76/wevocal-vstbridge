@@ -109,7 +109,7 @@ pub fn arg_count(name: &str) -> u64 {
         "WaitForSingleObjectEx" | "SleepConditionVariableSRW" => 3,
         "CreateEventW" | "CreateEventA" | "CreateEventExW" | "CreateEventExA" | "SleepConditionVariableCS" => 4,
         "CreateThread" => 6,
-        _ => crate::win32_args::gui_arg_count(name).unwrap_or(0),
+        _ => crate::win32_args::gui_arg_count(name).or_else(|| crate::win32_args::gdiplus_arg_count(name)).unwrap_or(0),
     }
 }
 

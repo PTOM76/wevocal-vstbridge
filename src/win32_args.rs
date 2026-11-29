@@ -37,3 +37,28 @@ pub fn gui_arg_count(name: &str) -> Option<u64> {
         _ => return None,
     })
 }
+
+/// GDI+ の平らな API（gdiplus.dll）。描かない（0 を返す）が、32 ビットでは引数を片付けないとスタックがずれる
+pub fn gdiplus_arg_count(name: &str) -> Option<u64> {
+    Some(match name {
+        "GdiFlush" => 0,
+        "GdipAlloc" | "GdipFree" | "GdiplusShutdown" | "GdipClosePathFigure" | "GdipStartPathFigure" | "GdipCreateImageAttributes" | "GdipCreateMatrix" | "GdipGetGenericFontFamilySansSerif"
+        | "GdipDeleteBrush" | "GdipDeleteFont" | "GdipDeleteFontFamily" | "GdipDeleteGraphics" | "GdipDeleteMatrix" | "GdipDeletePath" | "GdipDeletePen" | "GdipDisposeImage" | "GdipDisposeImageAttributes" => 1,
+        "GdipBitmapUnlockBits" | "GdipCloneBrush" | "GdipCloneImage" | "GdipClonePath" | "GdipCreateBitmapFromStream" | "GdipCreateBitmapFromStreamICM" | "GdipCreateFromHDC" | "GdipCreateFromHWND"
+        | "GdipCreatePath" | "GdipCreatePathGradientFromPath" | "GdipCreateSolidFill" | "GdipGetDpiY" | "GdipGetFamily" | "GdipGetFontSize" | "GdipGetFontStyle" | "GdipGetImageGraphicsContext"
+        | "GdipGetImageHeight" | "GdipGetImageWidth" | "GdipGetPathGradientPointCount" | "GdipGetPathLastPoint" | "GdipGetWorldTransform" | "GdipSetInterpolationMode" | "GdipSetPixelOffsetMode"
+        | "GdipSetSmoothingMode" | "GdipSetTextRenderingHint" | "GdipSetPageUnit" | "GdipSetPathFillMode" | "GdipSetPathGradientCenterColor" | "GdipSetPathGradientCenterPoint" | "GdipSetPenColor"
+        | "GdipSetPenWidth" | "GdipSetPenDashOffset" | "GdipSetPenDashStyle" | "GdipSetPenLineJoin" | "GdipSetSolidFillColor" | "GdipSetWorldTransform" | "GdipTransformPath" => 2,
+        "GdiplusStartup" | "GdipCreateBitmapFromResource" | "GdipCreateFontFamilyFromName" | "GdipCreateHBITMAPFromBitmap" | "GdipDrawPath" | "GdipFillPath" | "GdipGetCellAscent" | "GdipGetCellDescent"
+        | "GdipGetEmHeight" | "GdipGetLineSpacing" | "GdipGetFontHeightGivenDPI" | "GdipSetPathGradientSurroundColorsWithCount" | "GdipSetPenDashArray" => 3,
+        "GdipBitmapGetPixel" | "GdipCreatePen1" | "GdipDrawPolygon" | "GdipGetPathWorldBounds" | "GdipSetLinePresetBlend" | "GdipSetPenLineCap197819" | "GdipTranslateWorldTransform" => 4,
+        "GdipAddPathEllipse" | "GdipAddPathLine" | "GdipAddPathRectangle" | "GdipBitmapLockBits" | "GdipCreateFont" | "GdipFillPolygon" | "GdipIsVisiblePathPoint" => 5,
+        "GdipCreateBitmapFromScan0" | "GdipCreateLineBrush" | "GdipDrawEllipse" | "GdipDrawLine" | "GdipDrawRectangle" | "GdipFillEllipse" | "GdipFillRectangle" | "GdipSetClipRect"
+        | "GdipSetImageAttributesColorMatrix" => 6,
+        "GdipAddPathArc" | "GdipCreateMatrix2" | "GdipDrawString" | "GdipSetMatrixElements" => 7,
+        "GdipAddPathString" => 8,
+        "GdipAddPathBezier" | "GdipMeasureString" => 9,
+        "GdipDrawImageRectRectI" => 14,
+        _ => return None,
+    })
+}

@@ -50,6 +50,50 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
             // DirectDraw と Direct3D は無い（作れなかったことにする。E_FAIL）。0 を返すと、作られていないオブジェクトを使って止まる
             ("DDRAW.DLL", "DirectDrawCreate" | "DirectDrawCreateEx") | ("D3D9.DLL", "Direct3DCreate9Ex") | ("DSOUND.DLL", "DirectSoundCreate" | "DirectSoundCreate8") => ok(0x8000_4005),
             ("D3D9.DLL", "Direct3DCreate9") => ok(0),
+            // Direct2D と DirectWrite も無い（作れなかったことにする）
+            ("D2D1.DLL", "D2D1CreateFactory") | ("DWRITE.DLL", "DWriteCreateFactory") => ok(0x8000_4005),
+            // GDI+ のビットマップ（画像の読み込み時に作って画素を書くものがある）。中身は [幅, 高さ, 画素の番地] の 3 つの u32 で、描画はしない
+            ("GDIPLUS.DLL", "GdipCreateBitmapFromScan0") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+                let (w, h, stride, scan0, out) = (arg(e, 1)? as u32, arg(e, 2)? as u32, arg(e, 3)? as i32, arg(e, 5)?, arg(e, 6)?);
+                let px = if scan0 != 0 && stride > 0 { scan0 } else { e.mem.alloc32((w.max(1) * h.max(1) * 4) as usize) as u64 };
+                let b = e.mem.alloc32(12) as u64;
+                e.mem.write_n(b, 4, w as u64)?;
+                e.mem.write_n(b + 4, 4, h as u64)?;
+                e.mem.write_n(b + 8, 4, px)?;
+                e.mem.write_n(out, if e.bits() == 64 { 8 } else { 4 }, b)?;
+                Ok(0)
+            })),
+            // BitmapData（幅、高さ、行の長さ、画素の形式、画素の番地、予備）を埋める。範囲の指定は無視して全体を渡す
+            ("GDIPLUS.DLL", "GdipBitmapLockBits") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+                let (b, format, data) = (arg(e, 1)?, arg(e, 4)?, arg(e, 5)?);
+                if b == 0 || data == 0 {
+                    return Ok(2);
+                }
+                let (w, h, px) = (e.mem.read_n(b, 4)?, e.mem.read_n(b + 4, 4)?, e.mem.read_n(b + 8, 4)?);
+                for (i, v) in [w, h, w * 4, format].into_iter().enumerate() {
+                    e.mem.write_n(data + i as u64 * 4, 4, v)?;
+                }
+                let pw = if e.bits() == 64 { 8 } else { 4 };
+                e.mem.write_n(data + 16, pw, px)?;
+                Ok(0)
+            })),
+            ("GDIPLUS.DLL", "GdipGetImageWidth" | "GdipGetImageHeight") => {
+                let off = if name.ends_with("Width") { 0 } else { 4 };
+                Some(Box::new(move |e: &mut Emu| -> R<u64> {
+                    let (b, out) = (arg(e, 1)?, arg(e, 2)?);
+                    if b == 0 {
+                        return Ok(2);
+                    }
+                    let v = e.mem.read_n(b + off, 4)?;
+                    e.mem.write_n(out, 4, v)?;
+                    Ok(0)
+                }))
+            }
+            // GDI+ は描かないが、C++ の new が GdipAlloc で確保するので、本当に確保する（0 を返すと作ったオブジェクトが null になる）
+            ("GDIPLUS.DLL", "GdipAlloc") => Some(Box::new(|e: &mut Emu| -> R<u64> {
+                let n = arg(e, 1)?.max(1) as usize;
+                Ok(if e.bits() == 64 { e.mem.alloc(n) } else { e.mem.alloc32(n) as u64 })
+            })),
             // ダイアログは出さず、OK（1）が押されたことにする
             ("USER32.DLL", "DialogBoxParamA" | "DialogBoxParamW" | "DialogBoxIndirectParamA" | "DialogBoxIndirectParamW") => ok(1),
             // 通信は使わない。WSAStartup は成功（WSADATA は 0）、ほかは失敗
