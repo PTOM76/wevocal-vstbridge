@@ -268,6 +268,19 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
             Ok(if entry == 0 { 0 } else { e.mem.read_n(entry + 4, 4)? })
         })),
         "FreeResource" => ok(0),
+        // ファイルには書かないが、書いたことにする（ログを書くプラグインがある）。VSTBRIDGE_CALLS なら中身を出す
+        "WriteFile" => Some(Box::new(|e: &mut Emu| -> R<u64> {
+            let (buf, n, done) = (arg(e, 2)?, arg(e, 3)? & 0xffff_ffff, arg(e, 4)?);
+            if std::env::var("VSTBRIDGE_CALLS").is_ok() {
+                let mut b = vec![0u8; n.min(4096) as usize];
+                e.mem.read(buf, &mut b)?;
+                eprintln!("[WriteFile] {}", String::from_utf8_lossy(&b).trim_end());
+            }
+            if done != 0 {
+                e.mem.write_n(done, 4, n)?;
+            }
+            Ok(1)
+        })),
         // 共有メモリ（ファイルの写像）。CreateFileMapping(ファイル, 属性, 保護, 大きさの上位, 下位, 名前) は、大きさの分を確保して、その番地をハンドルとして返す。
         // MapViewOfFile(ハンドル, 権限, 位置の上位, 下位, 大きさ) は、その番地に位置を足して返す（同じ名前の写像を開き直すことは考えない）
         "CreateFileMappingA" | "CreateFileMappingW" => Some(Box::new(|e: &mut Emu| -> R<u64> {
