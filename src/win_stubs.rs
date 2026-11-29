@@ -246,10 +246,6 @@ pub fn resolve(dll: &str, name: &str) -> Option<HostFn> {
             let wide = name.ends_with('W');
             let ex = name.contains("Ex");
             Some(Box::new(move |e: &mut Emu| -> R<u64> {
-                // 64 ビットは見つからないことにする（OTT_x64 は、見つかるとリソースを使う処理の先で止まる。それまでは見つからない道で動いていた）
-                if e.bits == 64 {
-                    return Ok(0);
-                }
                 // FindResourceEx は (モジュール, 種類, 名前, 言語) の順
                 let (n, t) = if ex { (arg(e, 3)?, arg(e, 2)?) } else { (arg(e, 2)?, arg(e, 3)?) };
                 let base = module_base(e, arg(e, 1)?);
